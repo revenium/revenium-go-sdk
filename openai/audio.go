@@ -173,6 +173,7 @@ func (s *SpeechInterface) Create(ctx context.Context, params openai.AudioSpeechN
 			Voice:          audioVoiceLabel(params.Voice),
 			Speed:          &speed,
 			ResponseFormat: string(params.ResponseFormat),
+			AudioFormat:    speechAudioFormat(params.ResponseFormat),
 		}).
 		Build()
 
@@ -190,6 +191,13 @@ func audioVoiceLabel(voice openai.AudioSpeechNewParamsVoiceUnion) string {
 		return voice.OfAudioSpeechNewsVoiceString2.Value
 	}
 	return voice.OfString.Value
+}
+
+func speechAudioFormat(format openai.AudioSpeechNewParamsResponseFormat) string {
+	if format == "" {
+		return string(openai.AudioSpeechNewParamsResponseFormatMP3)
+	}
+	return string(format)
 }
 
 func buildAudioErrorPayload(model, subtype string, md map[string]interface{}, duration time.Duration, provider Provider, requestTime time.Time, err error) *metering.MeteringPayload {

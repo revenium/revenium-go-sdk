@@ -54,11 +54,8 @@ func TestReportJobOutcomeSuccess(t *testing.T) {
 		assert.Equal(t, ExecutionStatusSuccess, body.ExecutionStatus)
 
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(JobResource{
-			ID:           "JMwX9g4",
-			AgenticJobID: "test-job",
-			HasOutcome:   true,
-		})
+		w.Write([]byte(`{"id": "JMwX9g4", "agenticJobId": "test-job", "hasOutcome": true,
+			"agent": ` + supportTriageAgentJSON + `}`))
 	}))
 	defer server.Close()
 
@@ -72,6 +69,7 @@ func TestReportJobOutcomeSuccess(t *testing.T) {
 	require.NotNil(t, result)
 	assert.Equal(t, "JMwX9g4", result.ID)
 	assert.True(t, result.HasOutcome)
+	assert.Equal(t, supportTriageAgent, result.Agent)
 }
 
 func TestReportJobOutcomeConflict409WithStructuredBody(t *testing.T) {
@@ -169,7 +167,8 @@ func TestListJobsHALFormat(t *testing.T) {
 		w.Write([]byte(`{
 			"_embedded": {
 				"jobResourceList": [
-					{"id": "1", "agenticJobId": "j1", "hasOutcome": false}
+					{"id": "1", "agenticJobId": "j1", "hasOutcome": false,
+						"agent": ` + supportTriageAgentJSON + `}
 				]
 			},
 			"page": {"size": 20, "totalElements": 1, "totalPages": 1, "number": 0}
@@ -184,6 +183,7 @@ func TestListJobsHALFormat(t *testing.T) {
 	require.NotNil(t, result)
 	assert.Len(t, result.Content, 1)
 	assert.Equal(t, "j1", result.Content[0].AgenticJobID)
+	assert.Equal(t, supportTriageAgent, result.Content[0].Agent)
 }
 
 func TestListJobsWithPagination(t *testing.T) {
@@ -219,12 +219,8 @@ func TestGetJobSuccess(t *testing.T) {
 		assert.Contains(t, r.URL.Path, "/profitstream/v2/api/jobs/my-job-123")
 
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(JobResource{
-			ID:           "abc",
-			AgenticJobID: "my-job-123",
-			Source:       "TELEMETRY",
-			HasOutcome:   false,
-		})
+		w.Write([]byte(`{"id": "abc", "agenticJobId": "my-job-123", "source": "TELEMETRY", "hasOutcome": false,
+			"agent": ` + supportTriageAgentJSON + `}`))
 	}))
 	defer server.Close()
 
@@ -234,6 +230,7 @@ func TestGetJobSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "my-job-123", result.AgenticJobID)
 	assert.Equal(t, "TELEMETRY", result.Source)
+	assert.Equal(t, supportTriageAgent, result.Agent)
 }
 
 func TestGetJobEmptyID(t *testing.T) {
@@ -440,7 +437,6 @@ func TestJobIDURLEncoding(t *testing.T) {
 }
 
 func TestAmendJobOutcomeSuccess(t *testing.T) {
-	amendCount := 1
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPatch, r.Method)
 		assert.Contains(t, r.URL.Path, "/profitstream/v2/api/jobs/job-1/outcome")
@@ -451,12 +447,8 @@ func TestAmendJobOutcomeSuccess(t *testing.T) {
 		assert.Equal(t, ExecutionStatusFailed, body.ExecutionStatus)
 
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(JobResource{
-			ID:                    "abc",
-			AgenticJobID:          "job-1",
-			HasOutcome:            true,
-			OutcomeAmendmentCount: &amendCount,
-		})
+		w.Write([]byte(`{"id": "abc", "agenticJobId": "job-1", "hasOutcome": true, "outcomeUpdateCount": 1,
+			"agent": ` + supportTriageAgentJSON + `}`))
 	}))
 	defer server.Close()
 
@@ -471,6 +463,7 @@ func TestAmendJobOutcomeSuccess(t *testing.T) {
 	assert.Equal(t, "abc", result.ID)
 	require.NotNil(t, result.OutcomeAmendmentCount)
 	assert.Equal(t, 1, *result.OutcomeAmendmentCount)
+	assert.Equal(t, supportTriageAgent, result.Agent)
 }
 
 func TestAmendJobOutcomeBlankReason(t *testing.T) {

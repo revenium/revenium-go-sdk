@@ -45,12 +45,6 @@ func buildImageMeteringPayload(
 	if imageResp != nil {
 		b.WithImageBilling(len(images), len(images))
 	}
-	if len(images) > 0 {
-		b.WithAttributes(map[string]interface{}{
-			"width":  images[0].Width,
-			"height": images[0].Height,
-		})
-	}
 
 	payload := b.Build()
 	metering.ApplyMetadata(payload, metadata)
@@ -98,19 +92,6 @@ func buildVideoMeteringPayload(
 		reason := unknownVideoLengthReason(model)
 		core.Warn("%s. Set duration on the request to bill the real length", reason)
 		b.WithError(reason)
-	}
-
-	if videoResp != nil {
-		attrs := make(map[string]interface{})
-		if videoResp.Video.Width > 0 {
-			attrs["width"] = videoResp.Video.Width
-		}
-		if videoResp.Video.Height > 0 {
-			attrs["height"] = videoResp.Video.Height
-		}
-		if len(attrs) > 0 {
-			b.WithAttributes(attrs)
-		}
 	}
 
 	payload := b.Build()

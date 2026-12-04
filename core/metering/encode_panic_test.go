@@ -29,9 +29,8 @@ func TestSend_ARecordWhoseEncodingPanicsIsDroppedWithoutReachingTheCaller(t *tes
 	srv, requests := recordingServer(t)
 	client := newTestClient(t, srv.URL)
 	t.Cleanup(func() { _ = client.Close() })
-	payload := NewPayload(OperationChat, "gpt-4", "OPENAI").
-		WithAttributes(map[string]interface{}{"broken": panickingMarshaler{}}).
-		Build()
+	payload := NewPayload(OperationChat, "gpt-4", "OPENAI").Build()
+	payload.Subscriber = map[string]interface{}{"broken": panickingMarshaler{}}
 
 	require.NotPanics(t, func() { client.Send(payload) })
 	client.Flush()

@@ -21,9 +21,9 @@ const (
 )
 
 func captureSizedRecord() *MeteringPayload {
-	return NewPayload(OperationChat, "gpt-4", "OPENAI").
-		WithAttributes(map[string]interface{}{"capturedText": strings.Repeat("x", 20000)}).
-		Build()
+	payload := NewPayload(OperationChat, "gpt-4", "OPENAI").Build()
+	payload.Subscriber = map[string]interface{}{"capturedText": strings.Repeat("x", 20000)}
+	return payload
 }
 
 func encodedSize(t *testing.T, payload *MeteringPayload) int {

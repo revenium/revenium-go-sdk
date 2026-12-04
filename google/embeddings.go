@@ -45,21 +45,13 @@ func (m *ModelsInterface) CreateEmbedding(
 		return nil, err
 	}
 
-	attrs := map[string]interface{}{}
-	var billableCharacters int64
-	if resp.Metadata != nil {
-		billableCharacters = int64(resp.Metadata.BillableCharacterCount)
-		attrs["billableCharacterCount"] = billableCharacters
-	}
-
 	inputTokens := embeddingInputTokens(resp)
 
-	core.Debug("CreateEmbedding completed in %v, input tokens: %d, billable characters: %d", duration, inputTokens, billableCharacters)
+	core.Debug("CreateEmbedding completed in %v, input tokens: %d", duration, inputTokens)
 
 	payload := metering.NewPayload(metering.OperationEmbed, model, m.provider.String()).
 		WithTiming(requestTime, duration).
 		WithTokens(inputTokens, 0, inputTokens).
-		WithAttributes(attrs).
 		Build()
 	metering.ApplyMetadata(payload, metadata)
 	m.parent.metering.Send(payload)

@@ -80,7 +80,7 @@ func TestBedrockInvokeModelSendsTheWholeRequest(t *testing.T) {
 
 	record := onlyRecord(t, r, mock)
 	assert.Equal(t, "Amazon Bedrock", record["provider"])
-	assert.Equal(t, map[string]interface{}{"hasVision": true}, record["attributes"])
+	assert.NotContains(t, record, "attributes")
 }
 
 func TestBedrockConverseSendsTheWholeRequest(t *testing.T) {
@@ -120,7 +120,7 @@ func TestBedrockConverseSendsTheWholeRequest(t *testing.T) {
 	assert.JSONEq(t, `{"city":"Paris"}`, string(toolUse.Input))
 
 	record := onlyRecord(t, r, mock)
-	assert.Equal(t, map[string]interface{}{"hasVision": true}, record["attributes"])
+	assert.NotContains(t, record, "attributes")
 	assert.Equal(t, "END_SEQUENCE", record["stopReason"])
 }
 

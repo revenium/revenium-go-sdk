@@ -17,9 +17,10 @@ var (
 	transcriptionPatterns = regexp.MustCompile(`(?i)whisper|lava-sr|transcri|speech-to-text|speech_to_text|\bstt\b`)
 	textToSpeechPatterns  = regexp.MustCompile(`(?i)tts|text-to-speech|text_to_speech|speech|kokoro|chatterbox|parler`)
 
-	imageUpscalePatterns    = regexp.MustCompile(`(?i)upscal|esrgan|aura-sr|super-resolution`)
-	imageInpaintingPatterns = regexp.MustCompile(`(?i)inpaint|outpaint|/fill\b|eraser`)
-	imageEditPatterns       = regexp.MustCompile(`(?i)/edit|img2img|image-to-image|face-swap|rembg|background/remove|remove-background|try-on|cat-vton|kontext`)
+	textToImageOverridePatterns = regexp.MustCompile(`(?i)text-to-image`)
+	imageUpscalePatterns        = regexp.MustCompile(`(?i)upscal|esrgan|aura-sr|super-resolution`)
+	imageInpaintingPatterns     = regexp.MustCompile(`(?i)inpaint|outpaint|/fill\b|eraser`)
+	imageEditPatterns           = regexp.MustCompile(`(?i)/edit|img2img|image-to-image|face-swap|rembg|background/remove|remove-background|try-on|cat-vton|kontext`)
 
 	videoUpscalePatterns = regexp.MustCompile(`(?i)upscal`)
 	videoExtendPatterns  = regexp.MustCompile(`(?i)extend`)
@@ -43,6 +44,8 @@ func DetectFromEndpointID(endpointID string) metering.OperationType {
 
 func detectImageSubtype(endpointID string) string {
 	switch {
+	case textToImageOverridePatterns.MatchString(endpointID):
+		return metering.SubtypeGeneration
 	case imageUpscalePatterns.MatchString(endpointID):
 		return metering.SubtypeUpscale
 	case imageInpaintingPatterns.MatchString(endpointID):

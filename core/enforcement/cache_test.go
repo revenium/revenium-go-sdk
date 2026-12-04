@@ -4,8 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/revenium/revenium-go-sdk/core"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+const documentedRuleExpiry = 5 * time.Minute
 
 func TestCache_UpdateAndSnapshot(t *testing.T) {
 	c := newCache()
@@ -45,4 +49,27 @@ func TestCache_StaleRulesFailOpen(t *testing.T) {
 
 	c.update(ruleSet{rules: []Rule{{RuleID: 1, Action: ActionBlock, Breached: true}}})
 	assert.Len(t, c.snapshot().rules, 1, "a fresh update restores enforcement")
+}
+
+func TestCache_RulesOutliveAShortPollInterval(t *testing.T) {
+	t.Setenv(core.EnvCBPollIntervalSeconds, "5")
+	p := newPoller(engineKey{teamID: "team-1"})
+	require.Equal(t, 5*time.Second, p.interval)
+	p.cache.update(ruleSet{rules: []Rule{{RuleID: 1, Action: ActionBlock, Breached: true}}})
+
+	cases := []struct {
+		age       time.Duration
+		wantRules int
+	}{
+		{time.Minute, 1},
+		{documentedRuleExpiry - time.Second, 1},
+		{documentedRuleExpiry + time.Second, 0},
+	}
+	for _, c := range cases {
+		p.cache.mu.Lock()
+		p.cache.updatedAt = time.Now().Add(-c.age)
+		p.cache.mu.Unlock()
+
+		assert.Len(t, p.cache.snapshot().rules, c.wantRules, "rules %s after the last successful fetch", c.age)
+	}
 }

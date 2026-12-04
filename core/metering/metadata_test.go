@@ -26,7 +26,6 @@ func TestApplyMetadata_StringFields(t *testing.T) {
 		"environment":         "production",
 		"region":              "us-east-1",
 		"credentialAlias":     "default",
-		"taskId":              "task-1",
 		"modelSource":         "CUSTOM",
 		"transactionId":       "custom-tx",
 	})
@@ -44,7 +43,6 @@ func TestApplyMetadata_StringFields(t *testing.T) {
 	assert.Equal(t, "production", p.Environment)
 	assert.Equal(t, "us-east-1", p.Region)
 	assert.Equal(t, "default", p.CredentialAlias)
-	assert.Equal(t, "task-1", p.TaskID)
 	assert.Equal(t, "CUSTOM", p.ModelSource)
 	assert.Equal(t, "custom-tx", p.TransactionID)
 }

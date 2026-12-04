@@ -64,7 +64,6 @@ func TestStreamingWrapper_CloseSendsMeteringPayload(t *testing.T) {
 		cacheCreationTokens:  3,
 		cacheReadTokens:      2,
 		reasoningTokens:      7,
-		hasVision:            true,
 		accumulatedTextParts: []string{"hello", " world"},
 		progress:             streamProgress{stopEventSeen: true},
 	}
@@ -87,9 +86,6 @@ func TestStreamingWrapper_CloseSendsMeteringPayload(t *testing.T) {
 	assert.Equal(t, float64(2), p["cacheReadTokenCount"])
 	assert.Equal(t, "TOKEN_LIMIT", p["stopReason"])
 	assert.Equal(t, "trace-x", p["traceId"])
-	attrs, _ := p["attributes"].(map[string]interface{})
-	require.NotNil(t, attrs)
-	assert.Equal(t, true, attrs["hasVision"])
 }
 
 func TestReconstructResponseFromChunks(t *testing.T) {

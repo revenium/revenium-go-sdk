@@ -69,7 +69,6 @@ func (b *BetaMessagesInterface) startTurn(ctx context.Context, params anthropic.
 		model:        string(params.Model),
 		messages:     b,
 		metadata:     core.GetUsageMetadata(ctx),
-		hasVision:    detectBetaVisionContent(params.Messages),
 		advisorModel: advisorToolModel(params.Tools),
 		start:        time.Now(),
 		capture: func(reply string) metering.ChatCapture {
@@ -82,7 +81,6 @@ type betaTurn struct {
 	model        string
 	messages     *BetaMessagesInterface
 	metadata     map[string]interface{}
-	hasVision    bool
 	advisorModel string
 	start        time.Time
 	capture      func(reply string) metering.ChatCapture
@@ -95,7 +93,7 @@ func (t *betaTurn) record(resp *anthropic.BetaMessage, stream *betaStreamObserve
 		timing.firstTokenTime = stream.firstTokenTime
 	}
 	usage := betaMessageTurnUsage(resp)
-	payload := buildTurnPayload(usage, timing, anthropicAPIProvider, t.hasVision, t.metadata)
+	payload := buildTurnPayload(usage, timing, anthropicAPIProvider, t.metadata)
 	if stream != nil && stream.progress.abandonedBeforeStop() {
 		payload.StopReason = string(core.StopReasonCancelled)
 	}
@@ -122,7 +120,7 @@ func (t *betaTurn) recordFailure(stream *betaStreamObserver, err error) {
 			usage = betaMessageTurnUsage(&stream.message)
 		}
 	}
-	payload := buildFailedTurnPayload(usage, timing, anthropicAPIProvider, t.hasVision, t.metadata, err)
+	payload := buildFailedTurnPayload(usage, timing, anthropicAPIProvider, t.metadata, err)
 	sendTurnRecords(t.messages.parent.metering, payload, usage.passes, t.advisorModel)
 }
 
@@ -212,27 +210,4 @@ func (s *BetaMessageStream) Close() error {
 	}
 	s.observer.recordInto(s.turn)
 	return err
-}
-
-func detectBetaVisionContent(messages []anthropic.BetaMessageParam) bool {
-	for _, msg := range messages {
-		for _, block := range msg.Content {
-			if block.OfImage != nil || betaToolResultCarriesImage(block.OfToolResult) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func betaToolResultCarriesImage(result *anthropic.BetaToolResultBlockParam) bool {
-	if result == nil {
-		return false
-	}
-	for _, part := range result.Content {
-		if part.OfImage != nil {
-			return true
-		}
-	}
-	return false
 }

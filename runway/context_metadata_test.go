@@ -100,3 +100,23 @@ func TestVideoCallsAreBlockedByARuleOnTheProductSetOnTheContext(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoRecordsSendTheVideoJobIDButNotTheRetiredIdentifiers(t *testing.T) {
+	for name, call := range everyVideoCall() {
+		t.Run(name, func(t *testing.T) {
+			metadata := &UsageMetadata{
+				TaskID:     "task-1",
+				AudioJobID: "audio-1",
+				VideoJobID: "video-1",
+				Custom:     map[string]interface{}{"taskId": "custom-task", "failureCode": "QUOTA"},
+			}
+
+			record := recordOf(t, call, context.Background(), metadata)
+
+			assert.Equal(t, "video-1", record["videoJobId"])
+			for _, retired := range []string{"taskId", "audioJobId", "failureCode", "attributes"} {
+				assert.NotContains(t, record, retired)
+			}
+		})
+	}
+}

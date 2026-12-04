@@ -17,12 +17,16 @@ const messageCutAtTokenLimit = `{"id":"msg_contract","type":"message","role":"as
 
 func attributionMetadata() map[string]interface{} {
 	return map[string]interface{}{
-		"organizationName": "org-contract",
-		"productName":      "product-contract",
-		"agent":            "agent-contract",
-		"taskType":         "task-contract",
-		"traceId":          "trace-contract",
-		"subscriptionId":   "subscription-contract",
+		"organizationName":      "org-contract",
+		"productName":           "product-contract",
+		"agent":                 "agent-contract",
+		"taskType":              "task-contract",
+		"traceId":               "trace-contract",
+		"subscriptionId":        "subscription-contract",
+		"ccrSessionId":          "cse_contract",
+		"entrypoint":            "sdk-cli",
+		"modelHost":             "bedrock",
+		"subscriberEmailSource": "cli-flag",
 	}
 }
 

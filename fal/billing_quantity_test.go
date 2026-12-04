@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,10 +57,39 @@ func TestRun_SingleImageEndpointsMeterOneImage(t *testing.T) {
 			assert.Equal(t, "IMAGE", payload["operationType"])
 			assert.EqualValues(t, 1, payload["actualImageCount"])
 			assert.EqualValues(t, 1, payload["requestedImageCount"])
-			attrs, ok := payload["attributes"].(map[string]interface{})
-			require.True(t, ok, "attributes missing")
-			assert.EqualValues(t, 2048, attrs["width"])
-			assert.EqualValues(t, 1536, attrs["height"])
+			assert.NotContains(t, payload, "attributes")
+		})
+	}
+}
+
+func TestRun_ImageEndpointsThatTakeASourceImageAreMarked(t *testing.T) {
+	edited := meterFalCall(t, "fal-ai/flux-pro/kontext", singleImageOutput, map[string]interface{}{"prompt": "add a hat", "image_url": "https://x/in.png"})
+	generated := meterFalCall(t, "fal-ai/flux/dev", singleImageOutput, map[string]interface{}{"prompt": "a cat"})
+	kontextGenerated := meterFalCall(t, "fal-ai/flux-pro/kontext/text-to-image", singleImageOutput, map[string]interface{}{"prompt": "a cat"})
+
+	assert.Equal(t, true, edited["sourceImageProvided"])
+	assert.NotContains(t, generated, "sourceImageProvided")
+	assert.NotContains(t, kontextGenerated, "sourceImageProvided")
+	assert.NotContains(t, edited, "revisedPromptProvided")
+}
+
+func TestRun_ImageResponseWithoutImagesIsMeteredAsZeroImagesAndWarnsOnlyWhenUnreadable(t *testing.T) {
+	cases := []struct {
+		name     string
+		response string
+		warns    bool
+	}{
+		{name: "images in an unexpected shape", response: `{"images":"not-a-list"}`, warns: true},
+		{name: "empty images list", response: `{"images":[]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			warnings := recordWarnings(t)
+
+			payload := meterFalCall(t, "fal-ai/flux/dev", tc.response, map[string]interface{}{"prompt": "a cat"})
+
+			assert.Equal(t, float64(0), payload["actualImageCount"])
+			assert.Equal(t, tc.warns, strings.Contains(warnings.joined(), "image record for model fal_ai/fal-ai/flux/dev has no actualImageCount"))
 		})
 	}
 }

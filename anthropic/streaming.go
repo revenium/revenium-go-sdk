@@ -32,13 +32,13 @@ type StreamingWrapper struct {
 	cacheCreationTokens  int
 	cacheReadTokens      int
 	cacheWrites          cacheWriteSplit
+	inferenceGeo         string
 	passes               []billedPass
 	reasoningTokens      int
 	model                string
 	provider             string
 	stopReason           string
 	accumulatedTextParts []string
-	hasVision            bool
 	// usageReported is set once the provider reports token counts, which
 	// replace the estimate a stream starts with.
 	usageReported bool
@@ -49,7 +49,7 @@ type StreamingWrapper struct {
 	reply   *streamedReply
 }
 
-func newStreamingWrapper(stream interface{}, cfg *Config, md map[string]interface{}, m *MessagesInterface, model, provider string, hasVision bool, startTime time.Time) *StreamingWrapper {
+func newStreamingWrapper(stream interface{}, cfg *Config, md map[string]interface{}, m *MessagesInterface, model, provider string, startTime time.Time) *StreamingWrapper {
 	w := &StreamingWrapper{
 		config:      cfg,
 		metadata:    md,
@@ -57,7 +57,6 @@ func newStreamingWrapper(stream interface{}, cfg *Config, md map[string]interfac
 		messagesAPI: m,
 		model:       model,
 		provider:    provider,
-		hasVision:   hasVision,
 	}
 	if typed, ok := stream.(*ssestream.Stream[anthropic.MessageStreamEventUnion]); ok {
 		w.typedStream = typed
@@ -183,6 +182,7 @@ func (sw *StreamingWrapper) processTypedEvent(event anthropic.MessageStreamEvent
 		sw.cacheReadTokens = int(startEvent.Message.Usage.CacheReadInputTokens)
 		sw.cacheCreationTokens = int(startEvent.Message.Usage.CacheCreationInputTokens)
 		sw.cacheWrites = cacheWriteSplitOf(startEvent.Message.Usage.CacheCreation)
+		sw.inferenceGeo = startEvent.Message.Usage.InferenceGeo
 		sw.takeBilledPasses(startEvent.Message.Usage.RawJSON())
 		if string(startEvent.Message.Model) != "" {
 			sw.model = string(startEvent.Message.Model)
@@ -371,6 +371,9 @@ func (sw *StreamingWrapper) Close() error {
 			sw.cacheWrites = split
 		}
 	}
+	if reporter, ok := sw.stream.(inferenceGeoReporter); ok {
+		sw.inferenceGeo = reporter.reportedInferenceGeo()
+	}
 	if reporter, ok := sw.stream.(billedPassReporter); ok {
 		if passes := reporter.reportedBilledPasses(); passes != nil {
 			sw.passes = passes
@@ -405,13 +408,10 @@ func (sw *StreamingWrapper) Close() error {
 		WithTokens(int64(sw.inputTokens), int64(sw.outputTokens), int64(sw.totalTokens)).
 		WithReasoningTokens(int64(sw.reasoningTokens), int64(sw.cacheCreationTokens), int64(sw.cacheReadTokens)).
 		WithCacheCreationByTTL(sw.cacheWrites.fiveMinute, sw.cacheWrites.oneHour).
+		WithInferenceGeo(sw.inferenceGeo).
 		WithStreaming(true, timeToFirstToken, completionStartTime).
 		WithStopReason(stopReason).
 		Build()
-
-	if sw.hasVision {
-		payload.Attributes = map[string]interface{}{"hasVision": true}
-	}
 
 	if streamErr != nil {
 		metering.ApplyFailedCall(payload, callFailure(streamErr), sw.metadata)

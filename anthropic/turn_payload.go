@@ -8,6 +8,10 @@ import (
 	"github.com/revenium/revenium-go-sdk/core/metering"
 )
 
+type inferenceGeoReporter interface {
+	reportedInferenceGeo() string
+}
+
 type turnUsage struct {
 	model               string
 	stopReason          string
@@ -17,6 +21,7 @@ type turnUsage struct {
 	cacheCreationTokens int64
 	cacheReadTokens     int64
 	cacheWrites         cacheWriteSplit
+	inferenceGeo        string
 	passes              []billedPass
 }
 
@@ -38,6 +43,7 @@ func messageTurnUsage(resp *anthropic.Message) turnUsage {
 		cacheCreationTokens: resp.Usage.CacheCreationInputTokens,
 		cacheReadTokens:     resp.Usage.CacheReadInputTokens,
 		cacheWrites:         cacheWriteSplitOf(resp.Usage.CacheCreation),
+		inferenceGeo:        resp.Usage.InferenceGeo,
 		passes:              passes,
 	}
 }
@@ -52,17 +58,18 @@ func betaMessageTurnUsage(resp *anthropic.BetaMessage) turnUsage {
 		cacheCreationTokens: resp.Usage.CacheCreationInputTokens,
 		cacheReadTokens:     resp.Usage.CacheReadInputTokens,
 		cacheWrites:         betaCacheWriteSplitOf(resp.Usage.CacheCreation),
+		inferenceGeo:        resp.Usage.InferenceGeo,
 		passes:              billedPassesOf(resp.Usage.Iterations),
 	}
 }
 
-func buildTurnPayload(turn turnUsage, timing turnTiming, provider string, hasVision bool, md map[string]interface{}) *metering.MeteringPayload {
-	payload := turnRecord(turn, timing, provider, hasVision)
+func buildTurnPayload(turn turnUsage, timing turnTiming, provider string, md map[string]interface{}) *metering.MeteringPayload {
+	payload := turnRecord(turn, timing, provider)
 	metering.ApplyMetadata(payload, md)
 	return payload
 }
 
-func turnRecord(turn turnUsage, timing turnTiming, provider string, hasVision bool) *metering.MeteringPayload {
+func turnRecord(turn turnUsage, timing turnTiming, provider string) *metering.MeteringPayload {
 	stopReason := "END"
 	if turn.stopReason != "" {
 		stopReason = MapStopReasonToRevenium(turn.stopReason)
@@ -73,16 +80,12 @@ func turnRecord(turn turnUsage, timing turnTiming, provider string, hasVision bo
 		WithTokens(turn.inputTokens, turn.outputTokens, turn.inputTokens+turn.outputTokens).
 		WithReasoningTokens(turn.thinkingTokens, turn.cacheCreationTokens, turn.cacheReadTokens).
 		WithCacheCreationByTTL(turn.cacheWrites.fiveMinute, turn.cacheWrites.oneHour).
+		WithInferenceGeo(turn.inferenceGeo).
 		WithStopReason(stopReason)
 	if timing.streamed {
 		builder = builder.WithStreaming(true, timeToFirstToken(timing), timing.firstTokenTime)
 	}
-	payload := builder.Build()
-
-	if hasVision {
-		payload.Attributes = map[string]interface{}{"hasVision": true}
-	}
-	return payload
+	return builder.Build()
 }
 
 func timeToFirstToken(timing turnTiming) int64 {

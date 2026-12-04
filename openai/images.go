@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -150,6 +151,7 @@ func (i *ImagesInterface) record(call imageCall, resp *openai.ImagesResponse, er
 		WithImageBilling(len(resp.Data), call.requested).
 		WithBillingUnit(metering.BillingPerImage).
 		WithImageDetails(renderedDetails(call.details, resp)).
+		WithRevisedPromptProvided(slices.ContainsFunc(resp.Data, hasRevisedPrompt)).
 		WithTokens(resp.Usage.InputTokens, resp.Usage.OutputTokens, resp.Usage.TotalTokens).
 		Build()
 	metering.ApplyMetadata(payload, call.metadata)
@@ -167,4 +169,8 @@ func renderedDetails(requested metering.ImageDetails, resp *openai.ImagesRespons
 		requested.Quality = quality
 	}
 	return requested
+}
+
+func hasRevisedPrompt(image openai.Image) bool {
+	return image.RevisedPrompt != ""
 }

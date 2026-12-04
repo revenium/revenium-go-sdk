@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var visionAttributes = map[string]interface{}{"hasVision": true}
-
 func screenshotToolTurn(content ...anthropicsdk.ToolResultBlockParamContentUnion) []anthropicsdk.MessageParam {
 	result := anthropicsdk.ToolResultBlockParam{ToolUseID: "toolu_1", Content: content}
 	return []anthropicsdk.MessageParam{
@@ -28,52 +26,19 @@ func textResult() anthropicsdk.ToolResultBlockParamContentUnion {
 	return anthropicsdk.ToolResultBlockParamContentUnion{OfText: &anthropicsdk.TextBlockParam{Text: "42"}}
 }
 
-func screenshotParams() anthropicsdk.MessageNewParams {
-	params := messageParams("claude-haiku-4-5-20251001")
-	params.Messages = screenshotToolTurn(textResult(), screenshotResult())
-	return params
-}
-
 func TestDetectVisionContent_ImageInsideToolResult(t *testing.T) {
 	assert.True(t, DetectVisionContent(screenshotToolTurn(textResult(), screenshotResult())))
 	assert.False(t, DetectVisionContent(screenshotToolTurn(textResult())))
 	assert.False(t, DetectVisionContent(screenshotToolTurn()))
 }
 
-func TestDetectBetaVisionContent_ImageInsideToolResult(t *testing.T) {
-	withImage := anthropicsdk.BetaToolResultBlockParam{ToolUseID: "toolu_1", Content: []anthropicsdk.BetaToolResultBlockParamContentUnion{
-		{OfImage: anthropicsdk.NewBetaImageBlock(anthropicsdk.BetaBase64ImageSourceParam{MediaType: "image/png", Data: onePixelPNG}).OfImage},
-	}}
-	textOnly := anthropicsdk.BetaToolResultBlockParam{ToolUseID: "toolu_1", Content: []anthropicsdk.BetaToolResultBlockParamContentUnion{
-		{OfText: &anthropicsdk.BetaTextBlockParam{Text: "42"}},
-	}}
-
-	assert.True(t, detectBetaVisionContent([]anthropicsdk.BetaMessageParam{
-		anthropicsdk.NewBetaUserMessage(anthropicsdk.BetaContentBlockParamUnion{OfToolResult: &withImage}),
-	}))
-	assert.False(t, detectBetaVisionContent([]anthropicsdk.BetaMessageParam{
-		anthropicsdk.NewBetaUserMessage(anthropicsdk.BetaContentBlockParamUnion{OfToolResult: &textOnly}),
-	}))
+func screenshotParams() anthropicsdk.MessageNewParams {
+	params := messageParams("claude-haiku-4-5-20251001")
+	params.Messages = screenshotToolTurn(textResult(), screenshotResult())
+	return params
 }
 
-func TestToolResultImageSetsVisionFlag_DirectMessages(t *testing.T) {
-	newBetaProviderStub(t, betaFinalMessage)
-	r, mock := newMeteredAnthropic(t)
-
-	_, err := r.Messages().CreateMessage(context.Background(), screenshotParams())
-	require.NoError(t, err)
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
-
-	mock.Reset()
-	stream, err := r.Messages().CreateMessageStream(context.Background(), screenshotParams())
-	require.NoError(t, err)
-	drainStream(t, stream)
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
-}
-
-func TestToolResultImageSetsVisionFlag_BetaMessages(t *testing.T) {
-	newBetaProviderStub(t, betaFinalMessage)
-	r, mock := newMeteredAnthropic(t)
+func betaScreenshotParams() anthropicsdk.BetaMessageNewParams {
 	result := anthropicsdk.BetaToolResultBlockParam{ToolUseID: "toolu_1", Content: []anthropicsdk.BetaToolResultBlockParamContentUnion{
 		{OfImage: anthropicsdk.NewBetaImageBlock(anthropicsdk.BetaBase64ImageSourceParam{MediaType: "image/png", Data: onePixelPNG}).OfImage},
 	}}
@@ -84,43 +49,41 @@ func TestToolResultImageSetsVisionFlag_BetaMessages(t *testing.T) {
 		}},
 		anthropicsdk.NewBetaUserMessage(anthropicsdk.BetaContentBlockParamUnion{OfToolResult: &result}),
 	)
+	return params
+}
 
-	_, err := r.BetaMessages().CreateMessage(context.Background(), params)
-	require.NoError(t, err)
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
-
-	mock.Reset()
-	stream, err := r.BetaMessages().CreateMessageStream(context.Background(), params)
-	require.NoError(t, err)
-	for stream.Next() {
-		_ = stream.Current()
+func TestRecordsOfCallsWithImagesCarryNoAttributes(t *testing.T) {
+	calls := map[string]func(t *testing.T, r *ReveniumAnthropic){
+		"messages": func(t *testing.T, r *ReveniumAnthropic) {
+			_, err := r.Messages().CreateMessage(context.Background(), screenshotParams())
+			require.NoError(t, err)
+		},
+		"messages stream": func(t *testing.T, r *ReveniumAnthropic) {
+			stream, err := r.Messages().CreateMessageStream(context.Background(), screenshotParams())
+			require.NoError(t, err)
+			drainStream(t, stream)
+		},
+		"beta messages": func(t *testing.T, r *ReveniumAnthropic) {
+			_, err := r.BetaMessages().CreateMessage(context.Background(), betaScreenshotParams())
+			require.NoError(t, err)
+		},
+		"beta messages stream": func(t *testing.T, r *ReveniumAnthropic) {
+			stream, err := r.BetaMessages().CreateMessageStream(context.Background(), betaScreenshotParams())
+			require.NoError(t, err)
+			for stream.Next() {
+				_ = stream.Current()
+			}
+			require.NoError(t, stream.Close())
+		},
 	}
-	require.NoError(t, stream.Close())
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
-}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			newBetaProviderStub(t, betaFinalMessage)
+			r, mock := newMeteredAnthropic(t)
 
-func TestToolResultImageSetsVisionFlag_BedrockInvokeModel(t *testing.T) {
-	stub := newBedrockStub(t)
-	stub.respondWith(invokeModelAnswer)
-	mock := newMeteringMock(t)
-	r := newBedrockAnthropic(t, bedrockConfig(mock.URL()))
+			call(t, r)
 
-	_, err := r.Messages().CreateMessage(context.Background(), screenshotParams())
-	require.NoError(t, err)
-
-	assert.Contains(t, string(stub.onlyRequest(t).body), onePixelPNG)
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
-}
-
-func TestToolResultImageSetsVisionFlag_BedrockConverse(t *testing.T) {
-	stub := newBedrockStub(t)
-	stub.respondWith(converseToolUseReply)
-	mock := newMeteringMock(t)
-	r := newConverseAnthropic(t, mock.URL())
-
-	_, err := r.Messages().CreateMessage(context.Background(), screenshotParams())
-	require.NoError(t, err)
-
-	assert.Contains(t, string(stub.onlyRequest(t).body), onePixelPNG)
-	assert.Equal(t, visionAttributes, onlyRecord(t, r, mock)["attributes"])
+			assert.NotContains(t, onlyRecord(t, r, mock), "attributes")
+		})
+	}
 }

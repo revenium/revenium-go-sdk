@@ -17,7 +17,7 @@ import (
 )
 
 func messagePayload(resp *anthropicsdk.Message, provider string) *metering.MeteringPayload {
-	return buildTurnPayload(messageTurnUsage(resp), turnTiming{start: time.Now(), duration: time.Second}, provider, false, nil)
+	return buildTurnPayload(messageTurnUsage(resp), turnTiming{start: time.Now(), duration: time.Second}, provider, nil)
 }
 
 const oneHourWriteMessage = `{"id":"msg_1h","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","usage":{"input_tokens":14,"cache_creation_input_tokens":12603,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":12603},"output_tokens":7}}`
@@ -61,7 +61,7 @@ func meteredStreamPayload(t *testing.T, configure func(r *ReveniumAnthropic) *St
 }
 
 func streamingWrapperFor(r *ReveniumAnthropic, stream interface{}) *StreamingWrapper {
-	return newStreamingWrapper(stream, r.config, map[string]interface{}{}, &MessagesInterface{parent: r}, "claude-haiku-4-5", "Anthropic", false, time.Now())
+	return newStreamingWrapper(stream, r.config, map[string]interface{}{}, &MessagesInterface{parent: r}, "claude-haiku-4-5", "Anthropic", time.Now())
 }
 
 func TestMessagePayload_SendsOneHourCacheWrites(t *testing.T) {
@@ -237,4 +237,84 @@ func TestCacheWriteSplitOf_IgnoresBucketsThatAreNotNumbers(t *testing.T) {
 	assert.Nil(t, split.fiveMinute)
 	require.NotNil(t, split.oneHour)
 	assert.Equal(t, int64(300), *split.oneHour)
+}
+
+const usInferenceMessage = `{"id":"msg_us","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","usage":{"input_tokens":14,"cache_creation_input_tokens":4200,"cache_read_input_tokens":0,"output_tokens":7,"inference_geo":"us"}}`
+
+const usInferenceMessageStartEvent = `{"type":"message_start","message":{"model":"claude-haiku-4-5-20251001","id":"msg_stream_us","type":"message","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":9,"cache_creation_input_tokens":8404,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":8404},"output_tokens":3,"service_tier":"standard","inference_geo":"us"}}}`
+
+type inferenceGeoCase struct {
+	name     string
+	response string
+	want     interface{}
+}
+
+func TestMessagePayload_CarriesTheInferenceGeoOnlyWhenTheResponseReportsIt(t *testing.T) {
+	for _, tc := range []inferenceGeoCase{
+		{"reported", usInferenceMessage, "us"},
+		{"not reported", messageWithoutTTLSplit, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(messagePayload(decodeMessage(t, tc.response), "Anthropic"))
+			require.NoError(t, err)
+			var record map[string]interface{}
+			require.NoError(t, json.Unmarshal(data, &record))
+
+			assert.Equal(t, tc.want, record["inferenceGeo"])
+		})
+	}
+}
+
+func TestStreamingWrapper_CarriesTheInferenceGeoOnlyWhenTheStreamReportsIt(t *testing.T) {
+	for _, tc := range []inferenceGeoCase{
+		{"reported", usInferenceMessageStartEvent, "us"},
+		{"not reported", oneHourMessageStartEvent, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := meteredStreamPayload(t, func(r *ReveniumAnthropic) *StreamingWrapper {
+				w := streamingWrapperFor(r, nil)
+				w.processTypedEvent(decodeStreamEvent(t, tc.response))
+				w.processTypedEvent(decodeStreamEvent(t, oneHourMessageDeltaEvent))
+				return w
+			})
+
+			assert.Equal(t, tc.want, p["inferenceGeo"])
+		})
+	}
+}
+
+func TestCreateMessage_InvokeModelCarriesTheInferenceGeoOnlyWhenBedrockReportsIt(t *testing.T) {
+	for _, tc := range []inferenceGeoCase{
+		{"reported", usInferenceMessage, "us"},
+		{"not reported", messageWithoutTTLSplit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockBedrockClient{
+				invokeModelResp: &bedrockruntime.InvokeModelOutput{Body: []byte(tc.response)},
+			}
+			adapter := &BedrockAdapter{config: &Config{}, client: mock}
+
+			resp, err := adapter.CreateMessage(context.Background(), makeTestParams("claude-haiku-4-5", "Hello"))
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, messagePayload(resp, "AWS").InferenceGeo)
+		})
+	}
+}
+
+func TestStreamingWrapper_BedrockStreamCarriesTheInferenceGeoOnlyWhenBedrockReportsIt(t *testing.T) {
+	for _, tc := range []inferenceGeoCase{
+		{"reported", usInferenceMessageStartEvent, "us"},
+		{"not reported", oneHourMessageStartEvent, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := bedrockStreamOf(tc.response, oneHourMessageDeltaEvent)
+
+			p := meteredStreamPayload(t, func(r *ReveniumAnthropic) *StreamingWrapper {
+				return streamingWrapperFor(r, stream)
+			})
+
+			assert.Equal(t, tc.want, p["inferenceGeo"])
+		})
+	}
 }

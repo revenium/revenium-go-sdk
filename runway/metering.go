@@ -136,17 +136,11 @@ func usageMetadataToMap(metadata *UsageMetadata) map[string]interface{} {
 	if metadata.Subscriber != nil {
 		m["subscriber"] = metadata.Subscriber
 	}
-	if metadata.TaskID != "" {
-		m["taskId"] = metadata.TaskID
-	}
 	if metadata.ResponseQualityScore != nil {
 		m["responseQualityScore"] = *metadata.ResponseQualityScore
 	}
 	if metadata.VideoJobID != "" {
 		m["videoJobId"] = metadata.VideoJobID
-	}
-	if metadata.AudioJobID != "" {
-		m["audioJobId"] = metadata.AudioJobID
 	}
 	if metadata.Custom != nil {
 		for k, v := range metadata.Custom {

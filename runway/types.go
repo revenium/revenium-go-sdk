@@ -125,10 +125,11 @@ type UsageMetadata struct {
 	RetryNumber          *int                   `json:"retryNumber,omitempty"`
 	CredentialAlias      string                 `json:"credentialAlias,omitempty"`
 	Subscriber           map[string]interface{} `json:"subscriber,omitempty"`
-	TaskID               string                 `json:"taskId,omitempty"`
 	ResponseQualityScore *float64               `json:"responseQualityScore,omitempty"`
-	// Multimodal job identifiers
-	VideoJobID string                 `json:"videoJobId,omitempty"`
-	AudioJobID string                 `json:"audioJobId,omitempty"`
-	Custom     map[string]interface{} `json:"custom,omitempty"`
+	VideoJobID           string                 `json:"videoJobId,omitempty"`
+	Custom               map[string]interface{} `json:"custom,omitempty"`
+	// Deprecated: the metering API does not define it, so the value is not sent. Use VideoJobID.
+	TaskID string `json:"taskId,omitempty"`
+	// Deprecated: the metering API does not define it, so the value is not sent.
+	AudioJobID string `json:"audioJobId,omitempty"`
 }

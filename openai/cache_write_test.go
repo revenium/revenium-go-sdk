@@ -16,16 +16,19 @@ import (
 )
 
 const (
-	cacheWritePromptDetails = `{"cached_tokens":500,"cache_write_tokens":2048}`
-	plainPromptDetails      = `{"cached_tokens":500}`
+	cacheWritePromptDetails           = `{"cached_tokens":500,"cache_write_tokens":2048}`
+	plainPromptDetails                = `{"cached_tokens":500}`
+	twelveHourCacheWritePromptDetails = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":1024,"ttl_30m_tokens":1024}}`
+	zeroTwelveHourCacheWriteDetails   = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":0,"ttl_30m_tokens":2048}}`
 )
 
 type cacheWriteCase struct {
-	name             string
-	promptDetails    string
-	wantInput        float64
-	wantCacheRead    float64
-	wantCacheWritten float64
+	name                  string
+	promptDetails         string
+	wantInput             float64
+	wantCacheRead         float64
+	wantCacheWritten      float64
+	wantTwelveHourWritten interface{}
 }
 
 func cacheWriteCases() []cacheWriteCase {
@@ -33,6 +36,13 @@ func cacheWriteCases() []cacheWriteCase {
 		{name: "reply reports a cache write", promptDetails: cacheWritePromptDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048},
 		{name: "reply without cache_write_tokens", promptDetails: plainPromptDetails, wantInput: 3000, wantCacheRead: 500, wantCacheWritten: 0},
 	}
+}
+
+func responsesCacheWriteCases() []cacheWriteCase {
+	return append(cacheWriteCases(),
+		cacheWriteCase{name: "reply reports a 12-hour cache write", promptDetails: twelveHourCacheWritePromptDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048, wantTwelveHourWritten: float64(1024)},
+		cacheWriteCase{name: "reply reports no 12-hour cache write", promptDetails: zeroTwelveHourCacheWriteDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048, wantTwelveHourWritten: float64(0)},
+	)
 }
 
 func chatUsageJSON(promptDetails string) string {
@@ -80,6 +90,7 @@ func assertCacheSplit(t *testing.T, tc cacheWriteCase, record map[string]interfa
 	assert.Equal(t, tc.wantInput, record["inputTokenCount"])
 	assert.Equal(t, tc.wantCacheRead, record["cacheReadTokenCount"])
 	assert.Equal(t, tc.wantCacheWritten, record["cacheCreationTokenCount"])
+	assert.Equal(t, tc.wantTwelveHourWritten, record["cacheCreation12hTokenCount"])
 	assert.Equal(t, float64(20), record["outputTokenCount"])
 	assert.Equal(t, float64(3020), record["totalTokenCount"])
 }
@@ -144,7 +155,7 @@ func responseJSON(promptDetails string) string {
 }
 
 func TestResponses_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range responsesCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			record := recordedCall(t, jsonResponder(responseJSON(tc.promptDetails)), func(r *ReveniumOpenAI) error {
 				_, err := r.Responses().Create(context.Background(), cachedResponsesParams())
@@ -157,7 +168,7 @@ func TestResponses_RecordsOpenAICacheWrites(t *testing.T) {
 }
 
 func TestResponsesStreaming_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range responsesCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := sseResponder(t,
 				responsesTextDelta,

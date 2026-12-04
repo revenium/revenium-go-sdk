@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/revenium/revenium-go-sdk/core"
@@ -44,19 +45,37 @@ type recordField struct {
 }
 
 const (
-	maxAgentVersionUnits = 64
-	maxShortSlugLength   = 16
-	maxPromptIDLength    = 64
-	maxClientSurface     = 64
-	maxCallSourceLength  = 128
-	maxPromptLength      = math.MaxInt32
+	maxAgentVersionUnits    = 64
+	maxShortSlugLength      = 16
+	maxPromptIDLength       = 64
+	maxClientSurface        = 64
+	maxCallSourceLength     = 128
+	maxPromptLength         = math.MaxInt32
+	maxAudioFormatLength    = 20
+	maxSourceLanguageLength = 50
+	maxSampleRate           = math.MaxInt32
+
+	maxEntrypointLength            = 64
+	maxCCRSessionIDLength          = 128
+	maxModelHostLength             = 50
+	maxSubscriberEmailSourceLength = 20
+)
+
+const (
+	SkipReasonFreeTier               = "FREE_TIER"
+	SkipReasonRateLimited            = "RATE_LIMITED"
+	SkipReasonQuotaExceeded          = "QUOTA_EXCEEDED"
+	SkipReasonContentPolicyViolation = "CONTENT_POLICY_VIOLATION"
+	SkipReasonCapacityUnavailable    = "CAPACITY_UNAVAILABLE"
+	SkipReasonServiceUnavailable     = "SERVICE_UNAVAILABLE"
 )
 
 var (
 	slugPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	callSourcePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 	surfacePattern    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	pricingTiers      = map[string]struct{}{"STANDARD": {}, "BATCH": {}}
+	skipReasons       = []string{SkipReasonFreeTier, SkipReasonRateLimited, SkipReasonQuotaExceeded,
+		SkipReasonContentPolicyViolation, SkipReasonCapacityUnavailable, SkipReasonServiceUnavailable}
 )
 
 var recordFields = map[string]recordField{
@@ -64,16 +83,18 @@ var recordFields = map[string]recordField{
 	"squadId":              {everyRecord, text(func(p *MeteringPayload) *string { return &p.SquadID }, asIs)},
 	"squadName":            {everyRecord, text(func(p *MeteringPayload) *string { return &p.SquadName }, asIs)},
 	"squadRole":            {everyRecord, text(func(p *MeteringPayload) *string { return &p.SquadRole }, asIs)},
-	"pricingTier":          {everyRecord, text(func(p *MeteringPayload) *string { return &p.PricingTier }, pricingTier)},
+	"pricingTier":          {everyRecord, text(func(p *MeteringPayload) *string { return &p.PricingTier }, oneOfUpperCase("STANDARD", "BATCH"))},
 	"requestedServiceTier": {everyRecord, text(func(p *MeteringPayload) *string { return &p.RequestedServiceTier }, asIs)},
 	"actualServiceTier":    {everyRecord, text(func(p *MeteringPayload) *string { return &p.ActualServiceTier }, asIs)},
 	"billingSkipped":       {everyRecord, flag(func(p *MeteringPayload, v bool) { p.BillingSkipped = &v })},
+	"skipReason":           {everyRecord, text(func(p *MeteringPayload) *string { return &p.SkipReason }, oneOfUpperCase(skipReasons...))},
 
 	"subscriptionTier":           {completionRecord, text(func(p *MeteringPayload) *string { return &p.SubscriptionTier }, asIs)},
 	"costMultiplier":             {completionRecord, finiteNumber(func(p *MeteringPayload, v float64) { p.CostMultiplier = &v })},
 	"codingAssistantAccountUuid": {completionRecord, text(func(p *MeteringPayload) *string { return &p.CodingAssistantAccountUUID }, asIs)},
 	"effort":                     {completionRecord, text(func(p *MeteringPayload) *string { return &p.Effort }, matching(slugPattern, maxShortSlugLength))},
 	"speed":                      {completionRecord, text(func(p *MeteringPayload) *string { return &p.SpeedMode }, matching(slugPattern, maxShortSlugLength))},
+	"inferenceGeo":               {completionRecord, text(func(p *MeteringPayload) *string { return &p.InferenceGeo }, matching(slugPattern, maxShortSlugLength))},
 	"querySource":                {completionRecord, text(func(p *MeteringPayload) *string { return &p.QuerySource }, matching(callSourcePattern, maxCallSourceLength))},
 	"subagentType":               {completionRecord, text(func(p *MeteringPayload) *string { return &p.SubagentType }, matching(callSourcePattern, maxCallSourceLength))},
 	"promptId":                   {completionRecord, text(func(p *MeteringPayload) *string { return &p.PromptID }, matching(slugPattern, maxPromptIDLength))},
@@ -85,23 +106,39 @@ var recordFields = map[string]recordField{
 	"skillKind":                  {completionRecord, text(func(p *MeteringPayload) *string { return &p.SkillKind }, asIs)},
 	"skillPluginName":            {completionRecord, text(func(p *MeteringPayload) *string { return &p.SkillPluginName }, asIs)},
 	"skillMarketplaceName":       {completionRecord, text(func(p *MeteringPayload) *string { return &p.SkillMarketplaceName }, asIs)},
+	"ccrSessionId":               {completionRecord, text(func(p *MeteringPayload) *string { return &p.CCRSessionID }, matching(slugPattern, maxCCRSessionIDLength))},
+	"entrypoint":                 {completionRecord, text(func(p *MeteringPayload) *string { return &p.Entrypoint }, matching(surfacePattern, maxEntrypointLength))},
+	"modelHost":                  {completionRecord, text(func(p *MeteringPayload) *string { return &p.ModelHost }, atMost(maxModelHostLength))},
+	"subscriberEmailSource":      {completionRecord, text(func(p *MeteringPayload) *string { return &p.SubscriberEmailSource }, atMost(maxSubscriberEmailSourceLength))},
 
 	"sourceTransactionId": {imageOrVideoRecord, text(func(p *MeteringPayload) *string { return &p.SourceTransactionID }, asIs)},
 	"priorityTier":        {imageOrVideoRecord, text(func(p *MeteringPayload) *string { return &p.PriorityTier }, asIs)},
+
+	"outputAudioTokenCount": {audioRecord, wholeNumber(0, maxFloat64ExactInteger, func(p *MeteringPayload, v int64) { p.OutputAudioTokenCount = &v })},
+	"sampleRate":            {audioRecord, wholeNumber(1, maxSampleRate, func(p *MeteringPayload, v int64) { rate := int32(v); p.SampleRate = &rate })},
+	"sourceLanguage":        {audioRecord, text(func(p *MeteringPayload) *string { return &p.SourceLanguage }, atMost(maxSourceLanguageLength))},
+	"audioFormat":           {audioRecord, text(func(p *MeteringPayload) *string { return &p.AudioFormat }, atMost(maxAudioFormatLength))},
+	"isRealtime":            {audioRecord, flag(func(p *MeteringPayload, v bool) { p.IsRealtime = &v })},
+
+	"revisedPromptProvided": {imageRecord, flag(func(p *MeteringPayload, v bool) { p.RevisedPromptProvided = &v })},
+	"sourceImageProvided":   {imageRecord, flag(func(p *MeteringPayload, v bool) { p.SourceImageProvided = &v })},
 }
 
 func applyRecordFields(payload *MeteringPayload, metadata map[string]interface{}) {
-	endpoint := recordEndpointOf(payload.OperationType)
-	if endpoint == completionRecord {
+	if recordEndpointOf(payload.OperationType) == completionRecord {
 		applySystemPrompt(payload, metadata)
 	}
-	for key, field := range recordFields {
-		value, ok := metadata[key]
-		if !ok || field.endpoints&endpoint == 0 {
-			continue
-		}
-		field.apply(payload, key, value)
+	for key, value := range metadata {
+		applyRecordField(payload, key, value)
 	}
+}
+
+func applyRecordField(payload *MeteringPayload, key string, value interface{}) {
+	field, ok := recordFields[key]
+	if !ok || field.endpoints&recordEndpointOf(payload.OperationType) == 0 {
+		return
+	}
+	field.apply(payload, key, value)
 }
 
 type textCheck func(key, value string) (string, error)
@@ -144,12 +181,23 @@ func matching(pattern *regexp.Regexp, maxLength int) textCheck {
 	}
 }
 
-func pricingTier(_, value string) (string, error) {
-	tier := strings.ToUpper(strings.TrimSpace(value))
-	if _, ok := pricingTiers[tier]; !ok {
-		return "", fmt.Errorf("must be STANDARD or BATCH")
+func atMost(maxLength int) textCheck {
+	return func(_, value string) (string, error) {
+		if utf16Length(value) > maxLength {
+			return "", fmt.Errorf("must be at most %d characters", maxLength)
+		}
+		return value, nil
 	}
-	return tier, nil
+}
+
+func oneOfUpperCase(values ...string) textCheck {
+	return func(_, value string) (string, error) {
+		canonical := strings.ToUpper(strings.TrimSpace(value))
+		if !slices.Contains(values, canonical) {
+			return "", fmt.Errorf("must be one of %s", strings.Join(values, ", "))
+		}
+		return canonical, nil
+	}
 }
 
 func flag(set func(*MeteringPayload, bool)) func(*MeteringPayload, string, interface{}) {
@@ -183,6 +231,8 @@ func finiteNumber(set func(*MeteringPayload, float64)) func(*MeteringPayload, st
 		set(p, f)
 	}
 }
+
+const maxFloat64ExactInteger = 1 << 53
 
 func wholeNumber(min, max int64, set func(*MeteringPayload, int64)) func(*MeteringPayload, string, interface{}) {
 	return func(p *MeteringPayload, key string, value interface{}) {

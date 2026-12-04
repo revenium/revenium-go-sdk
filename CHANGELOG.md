@@ -5,6 +5,74 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- **Cost controls**: `REVENIUM_CB_POLL_INTERVAL_SECONDS` sets how many seconds pass between cost-control rule
+  fetches (default `30`, minimum `5`, maximum `285`). Loaded rules stay in force for a fixed 300 seconds after the
+  last successful fetch, so the maximum keeps them in force until the next fetch; a value outside the range is
+  clamped with a warning
+- **Core**: audio records accept `outputAudioTokenCount`, `sampleRate`, `sourceLanguage`, `audioFormat` and
+  `isRealtime`, set through `WithOutputAudioTokens` and `AudioDetails` or passed as usage metadata. The metadata
+  keys reach only audio records, and a metadata value outside the accepted range is left off with a warning
+- **Core**: numeric usage metadata, `retryNumber` included, accepts every Go integer type
+- **OpenAI**: text-to-speech records carry the format of the generated audio (`mp3` when the request names none)
+- **Usage metadata (all providers)**: `skipReason` records why a call sent with `billingSkipped` was not billed.
+  It accepts `FREE_TIER`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `CONTENT_POLICY_VIOLATION`, `CAPACITY_UNAVAILABLE` and
+  `SERVICE_UNAVAILABLE` in any letter case, available as the `metering.SkipReason*` constants, and sends them in
+  upper case on completion, image, audio and video records. Any other value is left off the record with a
+  warning, and the call is still recorded.
+- **Usage metadata (all providers)**: completion records accept the coding assistant's cloud session id
+  (`ccrSessionId`), how it was launched (`entrypoint`), the infrastructure that billed the call (`modelHost`) and
+  where the subscriber email came from (`subscriberEmailSource`). A value Revenium would refuse is left off the
+  record with a warning, and the call is still recorded.
+- **OpenAI**: Responses API records, streamed or not, carry the part of the cache write OpenAI kept for 12 hours
+  (`cacheCreation12hTokenCount`), so Revenium prices it at the 12-hour rate. Set it on any record with
+  `WithCacheCreation12h`. A reply that reports no TTL split leaves the field off
+- **Anthropic**: completion records carry the geography that ran the inference (`inferenceGeo`), as Anthropic
+  reports it on direct and Bedrock InvokeModel calls, streamed or not, on the call's record and on its advisor and
+  compaction records. `WithInferenceGeo` sets it on completion records only
+- **Usage metadata (all providers)**: completion records accept `inferenceGeo`, which overrides the value the
+  provider reports. A value Revenium would refuse is left off the record with a warning, and the call is still
+  recorded.
+- **All providers**: image records carry `revisedPromptProvided` and `sourceImageProvided`. OpenAI and Google
+  image calls report whether the provider rewrote the prompt (OpenAI `revised_prompt`, Google `enhancedPrompt`).
+  fal records leave it out, since fal replies carry no such signal, and so do Google upscale records, which take no
+  prompt. Edit, variation, upscale and inpainting records are marked as having a source image, and generation
+  records leave the flag out. Both can be set through usage metadata, which wins over what the SDK derives, and a
+  value that is not true or false is left off with a warning.
+- **Jobs**: `JobResource.Agent` (`ID`, `DisplayName`, `TelemetryKey`) names the agent whose telemetry created the
+  job, on `GetJob`, `ListJobs`, `ReportJobOutcome` and `AmendJobOutcome`. It is `nil` for jobs created through the
+  API or the app, jobs created before agent tracking, telemetry sent without an agent, and agents that were removed.
+
+### Changed
+
+- **All providers**: records no longer carry `attributes`, `taskId`, `audioJobId` or `failureCode`, which no AI
+  request schema of the metering API documents. fal image and video records stop sending the output width and
+  height, Anthropic records stop sending `hasVision`, Vertex AI embedding records stop sending
+  `billableCharacterCount`, and Runway no longer forwards `UsageMetadata.TaskID` or `UsageMetadata.AudioJobID`. A
+  failed Runway task keeps its failure code in `errorReason`
+
+### Deprecated
+
+- `metering.MeteringPayload` fields `Attributes`, `TaskID`, `AudioJobID` and `FailureCode`, the builder methods
+  `WithAttributes` and `WithFailureCode`, Runway's `UsageMetadata.TaskID` and `UsageMetadata.AudioJobID`, and
+  Anthropic's `DetectVisionContent`. They still compile but their values are not sent, and they will be removed in
+  the next major release. The `taskId`, `audioJobId` and `failureCode` usage metadata keys are accepted without a
+  warning until the next minor release; after that they are treated like any other unlisted key
+- **Jobs**: `JobOutcomeAmendment.ReportedBy` is no longer sent, and `json.Unmarshal` no longer fills it. Revenium
+  records the account that authenticated an amendment (the API key owner's email) as its reporter in the outcome
+  history and ignores the reporter in the request, so leaving it out changes nothing that Revenium stores. The field
+  stays so existing code keeps compiling and may be removed in a future major version.
+
+### Fixed
+
+- **All providers**: an image record sent without an image count, such as a fal reply in a shape the SDK could not
+  read, now carries `actualImageCount: 0` and logs a warning naming the model, instead of leaving out a count
+  Revenium requires.
+- **fal**: `kontext` text-to-image endpoints are recorded as `generation` instead of `edit`.
+
 ## [1.1.9] - 2026-10-23
 
 ### Fixed
@@ -973,6 +1041,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-module layout** so consumers pull only the providers they need
 - **CI/CD pipeline** with GitHub Actions for automated testing across all modules
 
+[1.2.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.2.0
 [1.1.9]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.9
 [1.1.8]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.8
 [1.1.7]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.7

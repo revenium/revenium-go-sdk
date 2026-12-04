@@ -219,10 +219,7 @@ func applyMetadataApartFromRetry(payload *MeteringPayload, metadata map[string]i
 func markUnbilledOutcome(payload *MeteringPayload) {
 	switch OperationType(payload.OperationType) {
 	case OperationImage:
-		if payload.ActualImageCount == nil {
-			zero := 0
-			payload.ActualImageCount = &zero
-		}
+		zeroUnsetImageCount(payload)
 	case OperationVideo:
 		payload.CompletionStatus = videoCompletionFailed
 		if payload.DurationSeconds == nil {

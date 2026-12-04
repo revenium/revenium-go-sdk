@@ -21,6 +21,8 @@ const (
 	SubtypeRealtime      = "realtime"
 )
 
+var sourceImageSubtypes = subtypeSet(SubtypeEdit, SubtypeVariation, SubtypeUpscale, SubtypeInpainting)
+
 var acceptedOperationSubtypes = map[OperationType]map[string]struct{}{
 	OperationImage: subtypeSet(SubtypeGeneration, SubtypeEdit, SubtypeVariation, SubtypeUpscale, SubtypeInpainting),
 	OperationAudio: subtypeSet(SubtypeTranscription, SubtypeTranslation, SubtypeSynthesis, SubtypeSpeech, SubtypeTTS, SubtypeRealtime),

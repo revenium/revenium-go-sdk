@@ -38,6 +38,7 @@ var clearedVariables = []string{
 	"REVENIUM_API_KEY",
 	"REVENIUM_WRITE_API_KEY",
 	"REVENIUM_TEAM_ID",
+	"REVENIUM_CB_POLL_INTERVAL_SECONDS",
 }
 
 // Run points every Revenium address at UnreachableAddress, clears the

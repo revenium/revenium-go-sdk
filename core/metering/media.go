@@ -24,6 +24,10 @@ type AudioDetails struct {
 	ResponseFormat string
 	Voice          string
 	Speed          *float64
+	SampleRate     *int32
+	SourceLanguage string
+	AudioFormat    string
+	IsRealtime     *bool
 }
 
 func (b *PayloadBuilder) WithBillingUnit(unit BillingUnit) *PayloadBuilder {
@@ -39,12 +43,26 @@ func (b *PayloadBuilder) WithImageDetails(details ImageDetails) *PayloadBuilder 
 	return b
 }
 
+func (b *PayloadBuilder) WithRevisedPromptProvided(provided bool) *PayloadBuilder {
+	b.payload.RevisedPromptProvided = &provided
+	return b
+}
+
+func (b *PayloadBuilder) WithSourceImageProvided(provided bool) *PayloadBuilder {
+	b.payload.SourceImageProvided = &provided
+	return b
+}
+
 func (b *PayloadBuilder) WithAudioDetails(details AudioDetails) *PayloadBuilder {
 	b.payload.Language = details.Language
 	b.payload.TargetLanguage = details.TargetLanguage
 	b.payload.ResponseFormat = details.ResponseFormat
 	b.payload.Voice = details.Voice
 	b.payload.Speed = details.Speed
+	b.payload.SampleRate = details.SampleRate
+	b.payload.SourceLanguage = details.SourceLanguage
+	b.payload.AudioFormat = details.AudioFormat
+	b.payload.IsRealtime = details.IsRealtime
 	return b
 }
 
@@ -60,5 +78,10 @@ func (b *PayloadBuilder) WithCharacterCount(count int64) *PayloadBuilder {
 
 func (b *PayloadBuilder) WithInputAudioTokens(count int64) *PayloadBuilder {
 	b.payload.InputAudioTokenCount = &count
+	return b
+}
+
+func (b *PayloadBuilder) WithOutputAudioTokens(count int64) *PayloadBuilder {
+	b.payload.OutputAudioTokenCount = &count
 	return b
 }

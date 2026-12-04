@@ -2,6 +2,7 @@ package anthropic
 
 import "github.com/anthropics/anthropic-sdk-go"
 
+// Deprecated: the middleware no longer reports vision content, so nothing reads the result.
 func DetectVisionContent(messages []anthropic.MessageParam) bool {
 	for _, msg := range messages {
 		for _, block := range msg.Content {
