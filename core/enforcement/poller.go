@@ -20,12 +20,15 @@ import (
 const (
 	defaultPollInterval = 30 * time.Second
 	minPollInterval     = 5 * time.Second
-	maxPollInterval     = time.Hour
 	maxJitter           = 5 * time.Second
 	fetchTimeout        = 10 * time.Second
+	maxPollInterval     = ruleStaleAfter - maxJitter - fetchTimeout
 )
 
-var pollIntervalBelowMinimumWarning sync.Once
+var (
+	pollIntervalBelowMinimumWarning sync.Once
+	pollIntervalAboveMaximumWarning sync.Once
+)
 
 // poller keeps one team's rule set fresh in the background.
 type poller struct {
@@ -214,14 +217,19 @@ func pollIntervalFromEnv() time.Duration {
 	}
 	switch {
 	case seconds < uint64(minPollInterval/time.Second):
-		pollIntervalBelowMinimumWarning.Do(func() {
-			core.Warn("enforcement: %s=%s is below the minimum; using %s", core.EnvCBPollIntervalSeconds, raw, minPollInterval)
-		})
+		warnPollIntervalClamped(&pollIntervalBelowMinimumWarning, raw, "below the minimum", minPollInterval)
 		return minPollInterval
 	case seconds > uint64(maxPollInterval/time.Second):
+		warnPollIntervalClamped(&pollIntervalAboveMaximumWarning, raw, "above the maximum", maxPollInterval)
 		return maxPollInterval
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+func warnPollIntervalClamped(once *sync.Once, raw, reason string, used time.Duration) {
+	once.Do(func() {
+		core.Warn("enforcement: %s=%s is %s; using %s", core.EnvCBPollIntervalSeconds, raw, reason, used)
+	})
 }
 
 func positiveWholeSeconds(raw string) (uint64, bool) {

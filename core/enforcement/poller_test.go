@@ -39,9 +39,10 @@ func TestPollIntervalFromEnv_ParsesWholeSecondsOnly(t *testing.T) {
 		{"10s", 30 * time.Second},
 		{"3", 5 * time.Second},
 		{"5", 5 * time.Second},
-		{"3600", 3600 * time.Second},
-		{"99999", 3600 * time.Second},
-		{"99999999999999999999", 3600 * time.Second},
+		{"285", 285 * time.Second},
+		{"286", 285 * time.Second},
+		{"3600", 285 * time.Second},
+		{"99999999999999999999", 285 * time.Second},
 		{"99999999999999999999x", 30 * time.Second},
 		{"99999999999999999999.5", 30 * time.Second},
 	}
@@ -54,9 +55,17 @@ func TestPollIntervalFromEnv_ParsesWholeSecondsOnly(t *testing.T) {
 	}
 }
 
-func TestPollIntervalFromEnv_WarnsOnceBelowMinimumOnly(t *testing.T) {
+func TestPollIntervalFromEnv_KeepsLoadedRulesAliveUntilTheNextFetch(t *testing.T) {
+	assert.LessOrEqual(t, maxPollInterval+maxJitter+fetchTimeout, ruleStaleAfter)
+}
+
+func TestPollIntervalFromEnv_WarnsOnceOutsideTheAcceptedRangeOnly(t *testing.T) {
 	pollIntervalBelowMinimumWarning = sync.Once{}
-	t.Cleanup(func() { pollIntervalBelowMinimumWarning = sync.Once{} })
+	pollIntervalAboveMaximumWarning = sync.Once{}
+	t.Cleanup(func() {
+		pollIntervalBelowMinimumWarning = sync.Once{}
+		pollIntervalAboveMaximumWarning = sync.Once{}
+	})
 	logger := &recordingLogger{}
 	previous := core.GetLogger()
 	core.SetLogger(logger)
@@ -70,6 +79,12 @@ func TestPollIntervalFromEnv_WarnsOnceBelowMinimumOnly(t *testing.T) {
 	newPoller(engineKey{teamID: "team-2"})
 	newPoller(engineKey{teamID: "team-3"})
 	assert.Equal(t, 1, strings.Count(logger.warnings(), core.EnvCBPollIntervalSeconds), "a value below the minimum warns once per process")
+
+	t.Setenv(core.EnvCBPollIntervalSeconds, "600")
+	newPoller(engineKey{teamID: "team-4"})
+	newPoller(engineKey{teamID: "team-5"})
+	assert.Equal(t, 2, strings.Count(logger.warnings(), core.EnvCBPollIntervalSeconds), "a value above the maximum warns once per process")
+	assert.Contains(t, logger.warnings(), "above the maximum; using 4m45s")
 }
 
 func TestPoller_RefreshesAtTheConfiguredInterval(t *testing.T) {

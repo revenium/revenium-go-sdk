@@ -9,9 +9,7 @@ import (
 // after the last successful fetch, whatever the poll interval. Past it the
 // engine fails open, like an engine that never fetched, so a stale BLOCK
 // (for example a budget the operator has since raised) cannot outlive an
-// outage indefinitely. Rules outlive a healthy poll only while the interval
-// plus maxJitter plus fetchTimeout stays under it, which maxPollInterval in
-// poller.go does not enforce.
+// outage indefinitely.
 const ruleStaleAfter = 5 * time.Minute
 
 // cache is a thread-safe in-memory store for one team's rule set.

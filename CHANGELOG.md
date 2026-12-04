@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Cost controls**: `REVENIUM_CB_POLL_INTERVAL_SECONDS` sets how many seconds pass between cost-control rule
-  fetches (default `30`, minimum `5`, maximum `3600`). Loaded rules stay in force for a fixed 300 seconds after the
-  last successful fetch, whatever the interval
+  fetches (default `30`, minimum `5`, maximum `285`). Loaded rules stay in force for a fixed 300 seconds after the
+  last successful fetch, so the maximum keeps them in force until the next fetch; a value outside the range is
+  clamped with a warning
 - **Core**: audio records accept `outputAudioTokenCount`, `sampleRate`, `sourceLanguage`, `audioFormat` and
   `isRealtime`, set through `WithOutputAudioTokens` and `AudioDetails` or passed as usage metadata. The metadata
   keys reach only audio records, and a metadata value outside the accepted range is left off with a warning
@@ -299,7 +300,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verbose response format was used, and token-billed transcription models were recorded with zero tokens, so these
   calls cost nothing. The SDK now reads the audio length or token usage OpenAI reports in its default response,
   asks for the verbose format on JSON translations (the returned text is unchanged), and logs one warning if a
-<<<<<<< Updated upstream
   response carries no billable quantity. Such a call is now recorded with an explicit length of zero seconds,
   because the platform drops an audio record that carries no length at all
 - **OpenAI**: streamed Responses calls that stopped at the output token limit or failed on OpenAI's side were
@@ -325,12 +325,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `grok` package does. Azure detection still comes first and now matches only Azure domains on the host
   (`azure.com`, `azure.us`, `azure.cn`, `azure-api.net`), so a proxy whose address merely mentions Azure is
   no longer switched to Azure and refused at start
-=======
-  response carries no billable quantity
-- **OpenAI**: streamed Responses calls that stopped at the output token limit or failed on OpenAI's side were
-  recorded with zero tokens, zero cost and a normal finish. They now carry the usage from the final event, with
-  `TOKEN_LIMIT` for a truncated answer and `ERROR` plus OpenAI's error message for a failed one
->>>>>>> Stashed changes
 
 - **Cost controls**: blocking cost controls now apply to the same people as on the Revenium platform.
   A team-wide cap, a per-developer cap and a department budget no longer pass everyone; a per-developer
@@ -346,7 +340,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `enforcement.Get` and the package-level `enforcement.Check` are deprecated in favour of the `*Engine`
   returned by `enforcement.Start` or `enforcement.StartFor`
 - **Cost controls**: the cost-control rule fetch now honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`,
-<<<<<<< Updated upstream
   so behind a company web proxy the rules load and blocking caps apply
 - **Cost controls**: the cost-control rules can be read with their own key, `REVENIUM_ENFORCEMENT_API_KEY`,
   so a read key (`rev_rk_`) loads the rules while `REVENIUM_METERING_API_KEY` stays a metering key. Where
@@ -360,9 +353,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads the whole answer (a team with 30,000 people on a per-person cap loads every rule), asks for it
   gzip-compressed so each poll downloads a fraction of the bytes, and logs an answer it cannot read or
   decode at ERROR with the reason
-=======
-  so behind a company web proxy the rules load and blocking caps apply
->>>>>>> Stashed changes
 
 - **All providers**: a subscriber attached with `core.WithSubscriber`, as the README shows, was never
   stored on the usage record, so that person's spend was unattributed. Its `ID` and `Email` are now
@@ -372,7 +362,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Revenium because the SDK's own connections ignored `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
   They now honour those variables. When usage records cannot be delivered because Revenium is
   unreachable, one warning is logged at the default level, and an info line when delivery recovers
-<<<<<<< Updated upstream
  
 - **All providers**: a Revenium base URL without `https://` or `http://`, or a Revenium key with a stray
   space or line break, passed setup and then no usage was ever delivered, and after five failures every
@@ -421,14 +410,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts as named only when the first setup also took that setting from the environment. `REVENIUM_TEAM_ID` is now
   trimmed like the key and base URL. The README has a new "Several
   Revenium Accounts in One Process" section showing the per-account standalone constructors
-=======
- 
->>>>>>> Stashed changes
 
 - **Anthropic**: one-hour prompt-cache writes were priced at the five-minute rate (1.25x input instead
   of 2x), understating their cost by 37.5 percent. The five-minute and one-hour split that Claude
   reports is now sent as `cacheCreation5mTokenCount` / `cacheCreation1hTokenCount` on direct,
-<<<<<<< Updated upstream
   streaming and Bedrock calls
 
 - **Anthropic on Bedrock**: Claude calls through Bedrock did not get the request you sent. InvokeModel
@@ -485,10 +470,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picture back in a `tool_result`) was recorded without `hasVision`, on `Messages()`, `BetaMessages()`
   and both Bedrock APIs, so vision pricing and reporting missed it. An image inside a `tool_result` now
   sets `hasVision` the same way a top-level image does
-=======
-  streaming and Bedrock InvokeModel calls; responses without the split (Bedrock Converse) are
-  metered as before
->>>>>>> Stashed changes
 
 - **Grok**: calls were stored at no cost, and reasoning models would have been priced at a fraction of
   what xAI billed even with a rate. The cost xAI reports for each call (`cost_in_usd_ticks`) is now sent
@@ -504,7 +485,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Other models keep the full prompt count, because Revenium already removes the cached tokens for
   OpenAI-style providers itself. The Claude check uses the model LiteLLM reports serving, so a
   proxy alias that routes to Claude is covered; streamed records now carry that served model, as
-<<<<<<< Updated upstream
   non-streamed records already did. Rows already stored are not corrected
 - **LiteLLM**: the `X-Revenium-Subscriber-Id`, `X-Revenium-Subscriber-Email`,
   `X-Revenium-Subscriber-Credential` and `X-Revenium-Subscriber-Credential-Name` headers returned by the
@@ -827,9 +807,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (usage records and tool events) and the fixed timeouts the others keep: 10 seconds per attempt for job
   calls made with `jobs.JobClient`, and 10 seconds per cost-control rule fetch. Raising the setting does
   not lengthen those
-=======
-  non-streamed records already did. Rows already stored are not corrected
->>>>>>> Stashed changes
 
 ## [1.1.8] - 2026-10-08
 
