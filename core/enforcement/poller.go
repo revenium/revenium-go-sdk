@@ -8,6 +8,9 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,18 +18,23 @@ import (
 )
 
 const (
-	pollInterval = 30 * time.Second
-	maxJitter    = 5 * time.Second
-	fetchTimeout = 10 * time.Second
+	defaultPollInterval = 30 * time.Second
+	minPollInterval     = 5 * time.Second
+	maxPollInterval     = time.Hour
+	maxJitter           = 5 * time.Second
+	fetchTimeout        = 10 * time.Second
 )
+
+var pollIntervalBelowMinimumWarning sync.Once
 
 // poller keeps one team's rule set fresh in the background.
 type poller struct {
-	baseURL string
-	apiKey  string
-	teamID  string
-	client  *http.Client
-	cache   *cache
+	baseURL  string
+	apiKey   string
+	teamID   string
+	interval time.Duration
+	client   *http.Client
+	cache    *cache
 
 	mu      sync.Mutex
 	stopped bool
@@ -36,12 +44,13 @@ type poller struct {
 
 func newPoller(key engineKey) *poller {
 	return &poller{
-		baseURL: key.baseURL,
-		apiKey:  key.apiKey,
-		teamID:  key.teamID,
-		client:  core.NewReveniumHTTPClient(fetchTimeout),
-		cache:   newCache(),
-		cancel:  func() {},
+		baseURL:  key.baseURL,
+		apiKey:   key.apiKey,
+		teamID:   key.teamID,
+		interval: pollIntervalFromEnv(),
+		client:   core.NewReveniumHTTPClient(fetchTimeout),
+		cache:    newCache(),
+		cancel:   func() {},
 	}
 }
 
@@ -70,7 +79,7 @@ func (p *poller) boot() {
 
 	go p.poll(ctx)
 
-	core.Info("enforcement: engine started, polling %s%s%s", p.baseURL, core.EnforcementRulesPathPrefix, p.teamID)
+	core.Info("enforcement: engine started, polling %s%s%s every %s plus up to %s jitter", p.baseURL, core.EnforcementRulesPathPrefix, p.teamID, p.interval, maxJitter)
 }
 
 // begin claims the poller's lifetime for the initial fetch and the poll
@@ -108,7 +117,7 @@ func (p *poller) poll(ctx context.Context) {
 
 	for {
 		jitter := time.Duration(rand.Int63n(int64(maxJitter))) //nolint:gosec
-		timer := time.NewTimer(pollInterval + jitter)
+		timer := time.NewTimer(p.interval + jitter)
 
 		select {
 		case <-ctx.Done():
@@ -192,4 +201,33 @@ func reportFetchFailure(stage string, err error) {
 		return
 	}
 	core.Warn("enforcement: %s: %v", stage, err)
+}
+
+func pollIntervalFromEnv() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(core.EnvCBPollIntervalSeconds))
+	seconds, ok := positiveWholeSeconds(raw)
+	if !ok {
+		if raw != "" {
+			core.Debug("enforcement: %s must be a positive whole number of seconds; using %s", core.EnvCBPollIntervalSeconds, defaultPollInterval)
+		}
+		return defaultPollInterval
+	}
+	switch {
+	case seconds < uint64(minPollInterval/time.Second):
+		pollIntervalBelowMinimumWarning.Do(func() {
+			core.Warn("enforcement: %s=%s is below the minimum; using %s", core.EnvCBPollIntervalSeconds, raw, minPollInterval)
+		})
+		return minPollInterval
+	case seconds > uint64(maxPollInterval/time.Second):
+		return maxPollInterval
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func positiveWholeSeconds(raw string) (uint64, bool) {
+	if raw == "" || strings.Trim(raw, "0123456789") != "" {
+		return 0, false
+	}
+	seconds, _ := strconv.ParseUint(raw, 10, 64)
+	return seconds, seconds > 0
 }

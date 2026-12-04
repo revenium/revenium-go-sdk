@@ -153,6 +153,39 @@ func TestAmendJobOutcome_LeavesTheStoredReasonAndVersionAloneWhenUnset(t *testin
 	assert.NotContains(t, body, "metrics")
 }
 
+func TestOutcomeBodies_CarryTheReporterOnlyWhereThePlatformReadsIt(t *testing.T) {
+	cases := []struct {
+		name            string
+		send            func(c *JobClient) error
+		carriesReporter bool
+	}{
+		{"report", func(c *JobClient) error {
+			outcome := failedLoan()
+			outcome.ReportedBy = "loan-agent"
+			_, err := c.ReportJobOutcome("loan-77", outcome)
+			return err
+		}, true},
+		{"amend", func(c *JobClient) error {
+			_, err := c.AmendJobOutcome("loan-77", &JobOutcomeAmendment{Reason: "fix", ReportedBy: "loan-agent"})
+			return err
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := newScriptedServer(t, answer(http.StatusOK, storedJob))
+
+			require.NoError(t, tc.send(client))
+
+			body := decodeBody(t, script.recorded()[0].body)
+			if tc.carriesReporter {
+				assert.Equal(t, "loan-agent", body["reportedBy"])
+				return
+			}
+			assert.NotContains(t, body, "reportedBy")
+		})
+	}
+}
+
 func TestAmendJobOutcome_AStaleVersionReturnsThePlatformsConflictWithTheCurrentVersion(t *testing.T) {
 	_, client := newScriptedServer(t, answer(http.StatusConflict,
 		`{"status":409,"error":"Conflict","message":"Outcome has changed since entity version 3; current version is 4. Refetch and retry."}`))

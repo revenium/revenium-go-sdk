@@ -2,6 +2,7 @@ package metering
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -196,4 +197,72 @@ func TestMeteringClient_ShutdownWaitsAtLeastTheRequestTimeout(t *testing.T) {
 
 	assert.Equal(t, defaultBufferFlushTimeout, short.buffer.flushTimeout)
 	assert.Equal(t, 30*time.Second, long.buffer.flushTimeout)
+}
+
+func sentImageRecord(t *testing.T, payload *MeteringPayload) map[string]interface{} {
+	t.Helper()
+	srv, requests := recordingServer(t)
+	client := newTestClient(t, srv.URL)
+
+	require.NoError(t, client.SendSync(payload))
+
+	require.Len(t, requests(), 1)
+	return requests()[0].body
+}
+
+func TestSendSync_ImageRecordWithoutACountIsSentWithZeroAndWarnsOnlyForASuccessfulCall(t *testing.T) {
+	failedImage := NewPayload(OperationImage, "dall-e-3", "openai").Build()
+	ApplyFailedCall(failedImage, CallFailure{Err: errors.New("boom"), StatusCode: http.StatusBadRequest}, nil)
+	cases := []struct {
+		name    string
+		payload *MeteringPayload
+		count   interface{}
+		warns   bool
+	}{
+		{name: "successful image record", payload: NewPayload(OperationImage, "dall-e-3", "openai").Build(), count: float64(0), warns: true},
+		{name: "failed image record", payload: failedImage, count: float64(0)},
+		{name: "chat record", payload: NewPayload(OperationChat, "dall-e-3", "OPENAI").Build()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := useRecordingLogger(t)
+
+			body := sentImageRecord(t, tc.payload)
+
+			assert.Equal(t, tc.count, body["actualImageCount"])
+			assert.Equal(t, tc.warns, strings.Contains(strings.Join(warnLines(logger), "\n"),
+				"image record for model dall-e-3 has no actualImageCount; sending 0, so Revenium bills it as 0 images"))
+		})
+	}
+}
+
+func TestSendSync_ImageSubtypesThatTakeASourceImageAreMarked(t *testing.T) {
+	cases := []struct {
+		name     string
+		subtype  string
+		metadata map[string]interface{}
+		want     interface{}
+	}{
+		{name: "edit", subtype: SubtypeEdit, want: true},
+		{name: "variation", subtype: SubtypeVariation, want: true},
+		{name: "upscale", subtype: SubtypeUpscale, want: true},
+		{name: "inpainting", subtype: SubtypeInpainting, want: true},
+		{name: "generation", subtype: SubtypeGeneration},
+		{name: "no subtype", subtype: ""},
+		{name: "edit with metadata saying false", subtype: SubtypeEdit, metadata: map[string]interface{}{"sourceImageProvided": false}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := NewPayload(OperationImage, "dall-e-2", "openai").WithImageBilling(1, 1).WithOperationSubtype(tc.subtype).Build()
+			ApplyMetadata(payload, tc.metadata)
+
+			body := sentImageRecord(t, payload)
+
+			if tc.want == nil {
+				assert.NotContains(t, body, "sourceImageProvided")
+				return
+			}
+			assert.Equal(t, tc.want, body["sourceImageProvided"])
+		})
+	}
 }

@@ -777,7 +777,7 @@ supports Imagen only on Vertex AI), returns genai's error and is not recorded.
 
 | Media Type | Metering Endpoint | Detection Examples                        | Billing Metric                      |
 | ---------- | ----------------- | ----------------------------------------- | ----------------------------------- |
-| IMAGE      | `/ai/images`      | flux, stable-diffusion, recraft, sdxl     | Per image (+ resolution)            |
+| IMAGE      | `/ai/images`      | flux, stable-diffusion, recraft, sdxl     | Per image                           |
 | VIDEO      | `/ai/video`       | kling-video, veo, sora, runway, luma, `\bwan-` | Seconds of video               |
 | AUDIO      | `/ai/audio`       | kokoro, chatterbox, whisper, f5-tts, `\bdia\b` | Chars/minutes/seconds          |
 | CHAT       | `/ai/completions` | openrouter, llm, text-generation          | Token usage                         |
@@ -915,7 +915,7 @@ if errors.As(err, &conflict) {
 }
 ```
 
-`Reason` explains the amendment itself; `OutcomeReason` is why the job failed (nil leaves the stored one, an empty string clears it). `ExpectedEntityVersion` is optional: set it to the `EntityVersion` you last read and a change made since then is refused with `OutcomeAmendConflictError` instead of overwritten. Amendments are retried only when Revenium answers 429, because a repeat after a 5xx or a lost connection could record the change twice. Before resending, call `GetJobOutcomeHistory`: a stored amendment is the latest entry, carrying your `Reason` and outcome fields.
+`Reason` explains the amendment itself; `OutcomeReason` is why the job failed (nil leaves the stored one, an empty string clears it). `ExpectedEntityVersion` is optional: set it to the `EntityVersion` you last read and a change made since then is refused with `OutcomeAmendConflictError` instead of overwritten. Amendments are retried only when Revenium answers 429, because a repeat after a 5xx or a lost connection could record the change twice. Before resending, call `GetJobOutcomeHistory`: a stored amendment is the latest entry, carrying your `Reason` and outcome fields. An amendment's history entry names the account that authenticated it (the API key owner's email) as its reporter; `JobOutcomeAmendment.ReportedBy` is deprecated and no longer sent.
 
 Retrieve the full amendment history for a job:
 
@@ -1006,6 +1006,7 @@ Attached via `core.WithUsageMetadata(ctx, map[string]interface{}{...})` or via `
 | `videoJobId`                 | string  | video       | Provider job id of the video                                                |
 | `pricingTier`                | string  | all         | `STANDARD` or `BATCH` (any letter case); `BATCH` prices batch API calls     |
 | `billingSkipped`             | bool    | all         | `true` records the call at no cost (free tier, for example)                 |
+| `skipReason`                 | string  | all         | Why a call with `billingSkipped` was not billed: `FREE_TIER`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `CONTENT_POLICY_VIOLATION`, `CAPACITY_UNAVAILABLE` or `SERVICE_UNAVAILABLE` (any letter case) |
 | `requestedServiceTier`       | string  | all         | Service tier the call asked for (e.g. `priority`, `flex`)                   |
 | `actualServiceTier`          | string  | all         | Service tier the provider used; Revenium prices the call by it              |
 | `totalCost`                  | float64 | all         | Cost you computed yourself                                                  |
@@ -1021,21 +1022,29 @@ Attached via `core.WithUsageMetadata(ctx, map[string]interface{}{...})` or via `
 | `systemPrompt`               | string  | completions | System prompt of the call; sent only with prompt capture on, with credentials redacted and cut to `REVENIUM_MAX_PROMPT_SIZE` |
 | `effort`                     | string  | completions | Reasoning effort level (letters, digits, `-`, `_`; at most 16)              |
 | `speed`                      | string  | completions | Speed mode, such as `fast` (letters, digits, `-`, `_`; at most 16)          |
+| `inferenceGeo`               | string  | completions | Geography that ran the inference, such as `us` (not the cloud `region`; letters, digits, `-`, `_`; at most 16); overrides the one Anthropic reports |
 | `querySource`, `subagentType` | string | completions | Subsystem or subagent that issued the call (at most 128 characters)         |
 | `promptId`, `promptLength`, `clientSurface` | string, int, string | completions | Id and length of the prompt behind the call; the app that sent it |
 | `codingAssistantAccountUuid` | string  | completions | Coding assistant account the call belongs to                                |
+| `ccrSessionId`               | string  | completions | Claude Code cloud session id (letters, digits, `-`, `_`; at most 128)       |
+| `entrypoint`                 | string  | completions | How the coding assistant was launched, such as `sdk-cli` (letters, digits, `.`, `-`, `_`; at most 64) |
+| `modelHost`                  | string  | completions | Infrastructure that billed the call, such as `bedrock` (at most 50 characters) |
+| `subscriberEmailSource`      | string  | completions | Where the subscriber email came from, such as `cli-flag` (at most 20 characters) |
 | `skillName`, `skillInvocationTrigger`, `skillSource`, `skillKind`, `skillPluginName`, `skillMarketplaceName` | string | completions | The skill that made the call |
 | `sourceTransactionId`        | string  | image, video | Transaction id of the image or video this one edits or extends            |
 | `priorityTier`               | string  | image, video | Priority tier of the request                                               |
+| `outputAudioTokenCount`, `sampleRate`, `sourceLanguage`, `audioFormat`, `isRealtime` | int, int, string, string, bool | audio | Audio tokens the model produced, sample rate in Hz, spoken language (up to 50 characters), audio file format (up to 20 characters), and whether the call was a realtime session; `outputAudioTokenCount` enters the price, while realtime pricing comes from `operationSubtype` `realtime`, not from `isRealtime` |
+| `revisedPromptProvided`, `sourceImageProvided` | bool | image | Whether the provider rewrote the prompt; whether the call sent a source image. The SDK derives both, the first from the OpenAI or Google reply and the second from the `operationSubtype` (edit, variation, upscale and inpainting send a source image), so an `operationSubtype` passed as metadata also decides `sourceImageProvided`; a value passed here wins over what the SDK derives |
 
 A blank value (empty or only spaces) counts as not set. A value Revenium would refuse (a `pricingTier`
-other than `STANDARD` or `BATCH`, an `effort` with spaces, a negative `promptLength`, and so on) is left
-off the record with a warning, and the call is still recorded. A key the table does not list is not
-recorded, and the SDK logs one warning naming it the first time it sees it.
+other than `STANDARD` or `BATCH`, a `skipReason` outside that list, an `effort` or `entrypoint` with spaces,
+a negative `promptLength`, and so on) is left off the record with a warning, and the call is still recorded.
+A key the table does not list is not recorded, and the SDK logs one warning naming it the first time it sees it.
 
-`taskId`, `audioJobId` and `failureCode` are still accepted and sent for compatibility, but Revenium has no
-field for them and does not store them. A field sent on a record type the Records column does not list
-is dropped by Revenium.
+`taskId`, `audioJobId` and `failureCode` are not part of the metering API, so the SDK no longer sends
+them. They are accepted without a warning until the next minor release; after that they are treated like
+any key the table does not list. A field sent on a record type the Records column does not list is
+dropped by Revenium.
 
 `credentialAlias` names the API key a call used, so spend can be grouped by credential. It is sent as
 `subscriber.credential.name`, the only place Revenium stores a credential name, and the same applies to
@@ -1106,7 +1115,7 @@ Calls to Revenium that send usage records and job outcomes, and the cost-control
 | ---------------- | ------- |
 | Usage records and tool events, including held records resent later | `REVENIUM_API_TIMEOUT` per request (default: `10s`); `Close()` gives records still being sent this long, and never less than 10 seconds |
 | Job calls made with `jobs.JobClient` (`ReportJobOutcome`, `AmendJobOutcome`, `AppendOutcomeMetrics`, `ListJobs`, `GetJob` and the other job reads) | Fixed 10 seconds per attempt |
-| Cost-control rule fetch (with `REVENIUM_TEAM_ID` set) | Fixed 10 seconds per fetch; the first fetch runs inside `Initialize()` or a standalone constructor, and a failed fetch is tried again at the next poll, about every 30 seconds |
+| Cost-control rule fetch (with `REVENIUM_TEAM_ID` set) | Fixed 10 seconds per fetch; the first fetch runs inside `Initialize()` or a standalone constructor, and a failed fetch is tried again at the next poll (`REVENIUM_CB_POLL_INTERVAL_SECONDS`, 30 seconds by default) |
 
 ### Provider-Specific Variables
 
@@ -1162,6 +1171,7 @@ Cost controls on a model match Claude calls through Bedrock by the Bedrock model
 | `REVENIUM_TEAM_ID`                | Yes for enforcement              | Hashed team ID. If unset, the engine starts dormant (warns once, skips rule fetch) and all provider calls pass through. |
 | `REVENIUM_ENFORCEMENT_API_KEY`    | No                               | Key used only to read the team's cost-control rules; never sent with usage records. Falls back to `REVENIUM_METERING_API_KEY`. Set a read key (`rev_rk_`) here when the rule fetch refuses your metering key with 403. |
 | `REVENIUM_ENFORCEMENT_BASE_URL`   | No                               | Address the cost-control rules are read from. Falls back to `REVENIUM_METERING_BASE_URL`, which is all most setups need: the SDK adds `/profitstream/v2/api/ai/enforcement-rules/{teamId}` itself (a trailing `/profitstream` is tolerated). |
+| `REVENIUM_CB_POLL_INTERVAL_SECONDS` | No                             | Seconds between cost-control rule fetches, as a whole number (default: `30`, minimum: `5`, maximum: `3600`). Values `1` to `4` use `5` with a warning; values above `3600` use `3600`; an empty, `0`, signed, decimal or non-numeric value uses the default. Read when each team's poll is created. Loaded rules stay in force for at most 300 seconds after the last successful fetch, whatever the interval: from about 140 seconds one failed fetch can let calls through until the next success, and from about 285 seconds the rules can expire before each fetch. |
 
 The engine refuses to start if the resolved base URL is not an absolute `http(s)://` URL with a host — a safety check so a misconfigured env var cannot ship the API key to an unexpected scheme.
 
@@ -1169,7 +1179,7 @@ When the rules cannot be loaded, the SDK logs a warning on every poll that names
 
 ### How it works
 
-Each provider's `Initialize()` / `NewReveniumX()` constructor calls `enforcement.StartFor(cfg.Revenium)`, which returns the engine for that client's rules address, rules key and team and, on first use, boots a background poller on `/profitstream/v2/api/ai/enforcement-rules/{teamId}` every 30s ± 5s jitter. Clients configured with the same rules address, rules key and team share one poll, which stops when the last of them is closed; clients configured for different teams each enforce only their own team's rules, so one process can serve several Revenium teams. Fetched rules are cached in memory; a `204 No Content` response caches an empty ruleset.
+Each provider's `Initialize()` / `NewReveniumX()` constructor calls `enforcement.StartFor(cfg.Revenium)`, which returns the engine for that client's rules address, rules key and team and, on first use, boots a background poller on `/profitstream/v2/api/ai/enforcement-rules/{teamId}` every `REVENIUM_CB_POLL_INTERVAL_SECONDS` (30s by default) plus up to 5s jitter. Clients configured with the same rules address, rules key and team share one poll, which stops when the last of them is closed; clients configured for different teams each enforce only their own team's rules, so one process can serve several Revenium teams. Fetched rules are cached in memory; a `204 No Content` response caches an empty ruleset.
 
 Before every provider call, the middleware builds an `EvalContext` with `enforcement.NewEvalContext` (subscriber id and email from `core.WithSubscriber`, or else from the `subscriber` entry of the usage metadata; product, organization, agent and task type from the usage metadata, with the default organization, product and credential alias applied when the call names none, as on its record; model and provider from the request) and checks it against the client's own engine with `Engine.Check`. Each breached rule is decided for the calling person the way the Revenium platform decides it:
 
@@ -1181,7 +1191,7 @@ Before every provider call, the middleware builds an `EvalContext` with `enforce
 - rules where `shadowMode == true` or `action ∈ {WARN_ONLY, THROTTLE}` are logged and never block — these are observation-only client-side, server still enforces server-side throttling;
 - `*ErrCostLimitExceeded` is returned for the first `BLOCK` rule that fires, carrying the caller's own balance for a per-person cap or department budget.
 
-The engine fails open: fetch errors, network outages, missing team IDs, and an unreachable Revenium API all result in `Check` returning `nil` (request passes). Enforcement errors never bubble to user code as metering failures. A rules answer that arrives but cannot be read or decoded is logged at `ERROR` with the reason. A process that has not loaded the rules yet then enforces none of them; one that loaded them earlier keeps enforcing those last good rules until they are ten polls (five minutes) old, and then allows every call until a fetch succeeds. The rule fetch asks for a gzip-compressed answer, so a team whose per-person caps list tens of thousands of people still loads in full.
+The engine fails open: fetch errors, network outages, missing team IDs, and an unreachable Revenium API all result in `Check` returning `nil` (request passes). Enforcement errors never bubble to user code as metering failures. A rules answer that arrives but cannot be read or decoded is logged at `ERROR` with the reason. A process that has not loaded the rules yet then enforces none of them; one that loaded them earlier keeps enforcing those last good rules until they are five minutes old, whatever the interval, and then allows every call until a fetch succeeds. The rule fetch asks for a gzip-compressed answer, so a team whose per-person caps list tens of thousands of people still loads in full.
 
 ### Error shape
 

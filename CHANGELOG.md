@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- **Cost controls**: `REVENIUM_CB_POLL_INTERVAL_SECONDS` sets how many seconds pass between cost-control rule
+  fetches (default `30`, minimum `5`, maximum `3600`). Loaded rules stay in force for a fixed 300 seconds after the
+  last successful fetch, whatever the interval
+- **Core**: audio records accept `outputAudioTokenCount`, `sampleRate`, `sourceLanguage`, `audioFormat` and
+  `isRealtime`, set through `WithOutputAudioTokens` and `AudioDetails` or passed as usage metadata. The metadata
+  keys reach only audio records, and a metadata value outside the accepted range is left off with a warning
+- **Core**: numeric usage metadata, `retryNumber` included, accepts every Go integer type
+- **OpenAI**: text-to-speech records carry the format of the generated audio (`mp3` when the request names none)
+- **Usage metadata (all providers)**: `skipReason` records why a call sent with `billingSkipped` was not billed.
+  It accepts `FREE_TIER`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `CONTENT_POLICY_VIOLATION`, `CAPACITY_UNAVAILABLE` and
+  `SERVICE_UNAVAILABLE` in any letter case, available as the `metering.SkipReason*` constants, and sends them in
+  upper case on completion, image, audio and video records. Any other value is left off the record with a
+  warning, and the call is still recorded.
+- **Usage metadata (all providers)**: completion records accept the coding assistant's cloud session id
+  (`ccrSessionId`), how it was launched (`entrypoint`), the infrastructure that billed the call (`modelHost`) and
+  where the subscriber email came from (`subscriberEmailSource`). A value Revenium would refuse is left off the
+  record with a warning, and the call is still recorded.
+- **OpenAI**: Responses API records, streamed or not, carry the part of the cache write OpenAI kept for 12 hours
+  (`cacheCreation12hTokenCount`), so Revenium prices it at the 12-hour rate. Set it on any record with
+  `WithCacheCreation12h`. A reply that reports no TTL split leaves the field off
+- **Anthropic**: completion records carry the geography that ran the inference (`inferenceGeo`), as Anthropic
+  reports it on direct and Bedrock InvokeModel calls, streamed or not, on the call's record and on its advisor and
+  compaction records. `WithInferenceGeo` sets it on completion records only
+- **Usage metadata (all providers)**: completion records accept `inferenceGeo`, which overrides the value the
+  provider reports. A value Revenium would refuse is left off the record with a warning, and the call is still
+  recorded.
+- **All providers**: image records carry `revisedPromptProvided` and `sourceImageProvided`. OpenAI and Google
+  image calls report whether the provider rewrote the prompt (OpenAI `revised_prompt`, Google `enhancedPrompt`).
+  fal records leave it out, since fal replies carry no such signal, and so do Google upscale records, which take no
+  prompt. Edit, variation, upscale and inpainting records are marked as having a source image, and generation
+  records leave the flag out. Both can be set through usage metadata, which wins over what the SDK derives, and a
+  value that is not true or false is left off with a warning.
+- **Jobs**: `JobResource.Agent` (`ID`, `DisplayName`, `TelemetryKey`) names the agent whose telemetry created the
+  job, on `GetJob`, `ListJobs`, `ReportJobOutcome` and `AmendJobOutcome`. It is `nil` for jobs created through the
+  API or the app, jobs created before agent tracking, telemetry sent without an agent, and agents that were removed.
+
+### Changed
+
+- **All providers**: records no longer carry `attributes`, `taskId`, `audioJobId` or `failureCode`, which no AI
+  request schema of the metering API documents. fal image and video records stop sending the output width and
+  height, Anthropic records stop sending `hasVision`, Vertex AI embedding records stop sending
+  `billableCharacterCount`, and Runway no longer forwards `UsageMetadata.TaskID` or `UsageMetadata.AudioJobID`. A
+  failed Runway task keeps its failure code in `errorReason`
+
+### Deprecated
+
+- `metering.MeteringPayload` fields `Attributes`, `TaskID`, `AudioJobID` and `FailureCode`, the builder methods
+  `WithAttributes` and `WithFailureCode`, Runway's `UsageMetadata.TaskID` and `UsageMetadata.AudioJobID`, and
+  Anthropic's `DetectVisionContent`. They still compile but their values are not sent, and they will be removed in
+  the next major release. The `taskId`, `audioJobId` and `failureCode` usage metadata keys are accepted without a
+  warning until the next minor release; after that they are treated like any other unlisted key
+- **Jobs**: `JobOutcomeAmendment.ReportedBy` is no longer sent, and `json.Unmarshal` no longer fills it. Revenium
+  records the account that authenticated an amendment (the API key owner's email) as its reporter in the outcome
+  history and ignores the reporter in the request, so leaving it out changes nothing that Revenium stores. The field
+  stays so existing code keeps compiling and may be removed in a future major version.
+
+### Fixed
+
+- **All providers**: an image record sent without an image count, such as a fal reply in a shape the SDK could not
+  read, now carries `actualImageCount: 0` and logs a warning naming the model, instead of leaving out a count
+  Revenium requires.
+- **fal**: `kontext` text-to-image endpoints are recorded as `generation` instead of `edit`.
+
 ## [1.1.9] - 2026-10-23
 
 ### Fixed
@@ -232,6 +299,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verbose response format was used, and token-billed transcription models were recorded with zero tokens, so these
   calls cost nothing. The SDK now reads the audio length or token usage OpenAI reports in its default response,
   asks for the verbose format on JSON translations (the returned text is unchanged), and logs one warning if a
+<<<<<<< Updated upstream
   response carries no billable quantity. Such a call is now recorded with an explicit length of zero seconds,
   because the platform drops an audio record that carries no length at all
 - **OpenAI**: streamed Responses calls that stopped at the output token limit or failed on OpenAI's side were
@@ -257,6 +325,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `grok` package does. Azure detection still comes first and now matches only Azure domains on the host
   (`azure.com`, `azure.us`, `azure.cn`, `azure-api.net`), so a proxy whose address merely mentions Azure is
   no longer switched to Azure and refused at start
+=======
+  response carries no billable quantity
+- **OpenAI**: streamed Responses calls that stopped at the output token limit or failed on OpenAI's side were
+  recorded with zero tokens, zero cost and a normal finish. They now carry the usage from the final event, with
+  `TOKEN_LIMIT` for a truncated answer and `ERROR` plus OpenAI's error message for a failed one
+>>>>>>> Stashed changes
 
 - **Cost controls**: blocking cost controls now apply to the same people as on the Revenium platform.
   A team-wide cap, a per-developer cap and a department budget no longer pass everyone; a per-developer
@@ -272,6 +346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `enforcement.Get` and the package-level `enforcement.Check` are deprecated in favour of the `*Engine`
   returned by `enforcement.Start` or `enforcement.StartFor`
 - **Cost controls**: the cost-control rule fetch now honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`,
+<<<<<<< Updated upstream
   so behind a company web proxy the rules load and blocking caps apply
 - **Cost controls**: the cost-control rules can be read with their own key, `REVENIUM_ENFORCEMENT_API_KEY`,
   so a read key (`rev_rk_`) loads the rules while `REVENIUM_METERING_API_KEY` stays a metering key. Where
@@ -285,6 +360,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads the whole answer (a team with 30,000 people on a per-person cap loads every rule), asks for it
   gzip-compressed so each poll downloads a fraction of the bytes, and logs an answer it cannot read or
   decode at ERROR with the reason
+=======
+  so behind a company web proxy the rules load and blocking caps apply
+>>>>>>> Stashed changes
 
 - **All providers**: a subscriber attached with `core.WithSubscriber`, as the README shows, was never
   stored on the usage record, so that person's spend was unattributed. Its `ID` and `Email` are now
@@ -294,6 +372,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Revenium because the SDK's own connections ignored `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
   They now honour those variables. When usage records cannot be delivered because Revenium is
   unreachable, one warning is logged at the default level, and an info line when delivery recovers
+<<<<<<< Updated upstream
  
 - **All providers**: a Revenium base URL without `https://` or `http://`, or a Revenium key with a stray
   space or line break, passed setup and then no usage was ever delivered, and after five failures every
@@ -342,10 +421,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts as named only when the first setup also took that setting from the environment. `REVENIUM_TEAM_ID` is now
   trimmed like the key and base URL. The README has a new "Several
   Revenium Accounts in One Process" section showing the per-account standalone constructors
+=======
+ 
+>>>>>>> Stashed changes
 
 - **Anthropic**: one-hour prompt-cache writes were priced at the five-minute rate (1.25x input instead
   of 2x), understating their cost by 37.5 percent. The five-minute and one-hour split that Claude
   reports is now sent as `cacheCreation5mTokenCount` / `cacheCreation1hTokenCount` on direct,
+<<<<<<< Updated upstream
   streaming and Bedrock calls
 
 - **Anthropic on Bedrock**: Claude calls through Bedrock did not get the request you sent. InvokeModel
@@ -402,6 +485,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picture back in a `tool_result`) was recorded without `hasVision`, on `Messages()`, `BetaMessages()`
   and both Bedrock APIs, so vision pricing and reporting missed it. An image inside a `tool_result` now
   sets `hasVision` the same way a top-level image does
+=======
+  streaming and Bedrock InvokeModel calls; responses without the split (Bedrock Converse) are
+  metered as before
+>>>>>>> Stashed changes
 
 - **Grok**: calls were stored at no cost, and reasoning models would have been priced at a fraction of
   what xAI billed even with a rate. The cost xAI reports for each call (`cost_in_usd_ticks`) is now sent
@@ -417,6 +504,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Other models keep the full prompt count, because Revenium already removes the cached tokens for
   OpenAI-style providers itself. The Claude check uses the model LiteLLM reports serving, so a
   proxy alias that routes to Claude is covered; streamed records now carry that served model, as
+<<<<<<< Updated upstream
   non-streamed records already did. Rows already stored are not corrected
 - **LiteLLM**: the `X-Revenium-Subscriber-Id`, `X-Revenium-Subscriber-Email`,
   `X-Revenium-Subscriber-Credential` and `X-Revenium-Subscriber-Credential-Name` headers returned by the
@@ -739,6 +827,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (usage records and tool events) and the fixed timeouts the others keep: 10 seconds per attempt for job
   calls made with `jobs.JobClient`, and 10 seconds per cost-control rule fetch. Raising the setting does
   not lengthen those
+=======
+  non-streamed records already did. Rows already stored are not corrected
+>>>>>>> Stashed changes
 
 ## [1.1.8] - 2026-10-08
 
@@ -973,6 +1064,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-module layout** so consumers pull only the providers they need
 - **CI/CD pipeline** with GitHub Actions for automated testing across all modules
 
+[1.2.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.2.0
 [1.1.9]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.9
 [1.1.8]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.8
 [1.1.7]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.7

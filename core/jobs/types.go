@@ -72,7 +72,11 @@ type JobOutcomeAmendment struct {
 	Metadata              string          `json:"metadata,omitempty"`
 	OutcomeReason         *string         `json:"outcomeReason,omitempty"`
 	Metrics               []OutcomeMetric `json:"metrics,omitempty"`
-	ReportedBy            string          `json:"reportedBy,omitempty"`
+	// Deprecated: Revenium records the account that authenticated an
+	// amendment (the API key owner's email) as its reporter and ignores any
+	// reporter in the request, so this field is no longer sent. It may be
+	// removed in a future major version.
+	ReportedBy string `json:"-"`
 }
 
 type MetricProvenance string
@@ -130,29 +134,36 @@ type JobOutcome struct {
 	ReportedBy      string          `json:"reportedBy,omitempty"`
 }
 
+type JobAgent struct {
+	ID           string `json:"id"`
+	DisplayName  string `json:"displayName"`
+	TelemetryKey string `json:"telemetryKey"`
+}
+
 type JobResource struct {
-	ID                    string   `json:"id"`
-	Label                 string   `json:"label"`
-	ResourceType          string   `json:"resourceType"`
-	Created               *string  `json:"created,omitempty"`
-	Updated               *string  `json:"updated,omitempty"`
-	AgenticJobID          string   `json:"agenticJobId"`
-	Name                  *string  `json:"name,omitempty"`
-	Type                  *string  `json:"type,omitempty"`
-	Version               *string  `json:"version,omitempty"`
-	Source                string   `json:"source"`
-	ExecutionStatus       *string  `json:"executionStatus,omitempty"`
-	OutcomeType           *string  `json:"outcomeType,omitempty"`
-	OutcomeValue          *float64 `json:"outcomeValue,omitempty"`
-	OutcomeCurrency       *string  `json:"outcomeCurrency,omitempty"`
-	OutcomeReportedAt     *string  `json:"outcomeReportedAt,omitempty"`
-	OutcomeMetadata       *string  `json:"outcomeMetadata,omitempty"`
-	OutcomeReason         *string  `json:"outcomeReason,omitempty"`
-	HasOutcome            bool     `json:"hasOutcome"`
-	OutcomeAmendmentCount *int     `json:"outcomeUpdateCount,omitempty"`
-	EntityVersion         *int64   `json:"entityVersion,omitempty"`
-	OutcomeUpdatedAt      *string  `json:"outcomeUpdatedAt,omitempty"`
-	OutcomeUpdatedBy      *string  `json:"outcomeUpdatedBy,omitempty"`
+	ID                    string    `json:"id"`
+	Label                 string    `json:"label"`
+	ResourceType          string    `json:"resourceType"`
+	Created               *string   `json:"created,omitempty"`
+	Updated               *string   `json:"updated,omitempty"`
+	AgenticJobID          string    `json:"agenticJobId"`
+	Name                  *string   `json:"name,omitempty"`
+	Type                  *string   `json:"type,omitempty"`
+	Version               *string   `json:"version,omitempty"`
+	Source                string    `json:"source"`
+	ExecutionStatus       *string   `json:"executionStatus,omitempty"`
+	OutcomeType           *string   `json:"outcomeType,omitempty"`
+	OutcomeValue          *float64  `json:"outcomeValue,omitempty"`
+	OutcomeCurrency       *string   `json:"outcomeCurrency,omitempty"`
+	OutcomeReportedAt     *string   `json:"outcomeReportedAt,omitempty"`
+	OutcomeMetadata       *string   `json:"outcomeMetadata,omitempty"`
+	OutcomeReason         *string   `json:"outcomeReason,omitempty"`
+	HasOutcome            bool      `json:"hasOutcome"`
+	OutcomeAmendmentCount *int      `json:"outcomeUpdateCount,omitempty"`
+	EntityVersion         *int64    `json:"entityVersion,omitempty"`
+	OutcomeUpdatedAt      *string   `json:"outcomeUpdatedAt,omitempty"`
+	OutcomeUpdatedBy      *string   `json:"outcomeUpdatedBy,omitempty"`
+	Agent                 *JobAgent `json:"agent,omitempty"`
 
 	exactOutcomeValue json.Number
 }

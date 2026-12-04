@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"encoding/json"
 	"strconv"
 
 	"github.com/openai/openai-go/v3"
@@ -12,13 +13,14 @@ import (
 // tokenUsage holds a call's token counts and reportedCost, the cost the provider states for the call,
 // which the platform stores as the total.
 type tokenUsage struct {
-	prompt       int64
-	output       int64
-	total        int64
-	reasoning    int64
-	cacheRead    int64
-	cacheWrite   int64
-	reportedCost *float64
+	prompt        int64
+	output        int64
+	total         int64
+	reasoning     int64
+	cacheRead     int64
+	cacheWrite    int64
+	cacheWrite12h *int64
+	reportedCost  *float64
 }
 
 // xAI reports cost as cost_in_usd_ticks, its fixed-point USD unit of 1e-10 dollars
@@ -43,6 +45,18 @@ func xaiReportedCostUSD(extraFields map[string]respjson.Field) *float64 {
 	return &cost
 }
 
+func twelveHourCacheWrites(details responses.ResponseUsageInputTokensDetails) *int64 {
+	var raw struct {
+		CacheWriteTokensDetails struct {
+			TTL12hTokens *int64 `json:"ttl_12h_tokens"`
+		} `json:"cache_write_tokens_details"`
+	}
+	if json.Unmarshal([]byte(details.RawJSON()), &raw) != nil {
+		return nil
+	}
+	return raw.CacheWriteTokensDetails.TTL12hTokens
+}
+
 func chatTokenUsage(usage openai.CompletionUsage) tokenUsage {
 	return tokenUsage{
 		prompt:       usage.PromptTokens,
@@ -57,13 +71,14 @@ func chatTokenUsage(usage openai.CompletionUsage) tokenUsage {
 
 func responseTokenUsage(usage responses.ResponseUsage) tokenUsage {
 	return tokenUsage{
-		prompt:       usage.InputTokens,
-		output:       usage.OutputTokens,
-		total:        usage.TotalTokens,
-		reasoning:    usage.OutputTokensDetails.ReasoningTokens,
-		cacheRead:    usage.InputTokensDetails.CachedTokens,
-		cacheWrite:   usage.InputTokensDetails.CacheWriteTokens,
-		reportedCost: xaiReportedCostUSD(usage.JSON.ExtraFields),
+		prompt:        usage.InputTokens,
+		output:        usage.OutputTokens,
+		total:         usage.TotalTokens,
+		reasoning:     usage.OutputTokensDetails.ReasoningTokens,
+		cacheRead:     usage.InputTokensDetails.CachedTokens,
+		cacheWrite:    usage.InputTokensDetails.CacheWriteTokens,
+		cacheWrite12h: twelveHourCacheWrites(usage.InputTokensDetails),
+		reportedCost:  xaiReportedCostUSD(usage.JSON.ExtraFields),
 	}
 }
 
@@ -88,5 +103,6 @@ func (u tokenUsage) chatRecord(provider Provider, model string) *metering.Payloa
 	return provider.record(metering.OperationChat, model).
 		WithTokens(u.inputTokensExcludingCacheWrites(), u.billedOutputTokens(provider), u.total).
 		WithReasoningTokens(u.reasoning, u.cacheWrite, u.cacheRead).
+		WithCacheCreation12h(u.cacheWrite12h).
 		WithCosts(nil, nil, nil, nil, u.reportedCost)
 }

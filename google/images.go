@@ -2,6 +2,7 @@ package google
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/revenium/revenium-go-sdk/core"
@@ -18,9 +19,10 @@ type imageCall struct {
 }
 
 type imageResult struct {
-	actual     int
-	requested  int
-	resolution string
+	actual        int
+	requested     int
+	resolution    string
+	revisedPrompt *bool
 }
 
 func newImageCall(ctx context.Context, model, subtype string) (context.Context, imageCall) {
@@ -50,7 +52,7 @@ func (m *ModelsInterface) GenerateImage(
 		return nil, err
 	}
 
-	result := imageResult{actual: len(resp.GeneratedImages), requested: len(resp.GeneratedImages)}
+	result := promptedImageResult(resp.GeneratedImages)
 	if config != nil {
 		result.requested = requestedImages(config.NumberOfImages, result.actual)
 		result.resolution = mapAspectRatioToResolution(config.AspectRatio)
@@ -82,7 +84,7 @@ func (m *ModelsInterface) EditImage(
 		return nil, err
 	}
 
-	result := imageResult{actual: len(resp.GeneratedImages), requested: len(resp.GeneratedImages)}
+	result := promptedImageResult(resp.GeneratedImages)
 	if config != nil {
 		result.requested = requestedImages(config.NumberOfImages, result.actual)
 		result.resolution = mapAspectRatioToResolution(config.AspectRatio)
@@ -129,6 +131,15 @@ func requestedImages(numberOfImages int32, actual int) int {
 	return actual
 }
 
+func promptedImageResult(images []*genai.GeneratedImage) imageResult {
+	revisedPrompt := slices.ContainsFunc(images, hasEnhancedPrompt)
+	return imageResult{actual: len(images), requested: len(images), revisedPrompt: &revisedPrompt}
+}
+
+func hasEnhancedPrompt(image *genai.GeneratedImage) bool {
+	return image.EnhancedPrompt != ""
+}
+
 func (m *ModelsInterface) imagePayload(call imageCall) *metering.PayloadBuilder {
 	provider, model := m.provider.mediaIdentity(metering.OperationImage, call.model)
 	return metering.NewPayload(metering.OperationImage, model, provider).
@@ -153,6 +164,7 @@ func (m *ModelsInterface) recordImages(call imageCall, result imageResult) {
 		WithBillingUnit(metering.BillingPerImage).
 		WithResolution(result.resolution).
 		Build()
+	payload.RevisedPromptProvided = result.revisedPrompt
 	m.send(payload, call.metadata)
 }
 

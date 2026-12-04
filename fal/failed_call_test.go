@@ -69,6 +69,20 @@ func TestRejectedRequest_IsRecordedOnceAsAnError(t *testing.T) {
 	}
 }
 
+func TestRejectedImageEdit_IsRecordedAsAnEditWithASourceImageAndNoImages(t *testing.T) {
+	client, mock := newFalAgainst(t, rejectingFal(t, http.StatusBadRequest, `{"detail":"image_url is not reachable"}`))
+
+	_, err := client.Run(context.Background(), "fal-ai/flux-pro/kontext", map[string]interface{}{"prompt": "add a hat", "image_url": "https://x/in.png"}, nil)
+	require.Error(t, err)
+	client.Flush()
+
+	require.True(t, mock.WaitForPayloads(1, 2*time.Second))
+	record := mock.GetPayloads()[0]
+	assert.Equal(t, "edit", record["operationSubtype"])
+	assert.Equal(t, true, record["sourceImageProvided"])
+	assert.Equal(t, float64(0), record["actualImageCount"])
+}
+
 func TestStreamThatBreaksOffAfterMeteringWasDisabled_IsStillRecordedOnce(t *testing.T) {
 	breakOff := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

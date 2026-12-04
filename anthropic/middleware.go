@@ -233,16 +233,14 @@ func (m *MessagesInterface) createMessageAnthropic(ctx context.Context, params a
 		return nil, err
 	}
 
-	hasVision := DetectVisionContent(params.Messages)
-
 	resp, err := m.client.Messages.New(ctx, params)
 	if err != nil {
-		sendFailedCall(m.parent.metering, string(params.Model), "Anthropic", startTime, hasVision, metadata, err)
+		sendFailedCall(m.parent.metering, string(params.Model), "Anthropic", startTime, metadata, err)
 		return nil, err
 	}
 
 	turn := messageTurnUsage(resp)
-	payload := buildTurnPayload(turn, turnTiming{start: startTime, duration: time.Since(startTime)}, "Anthropic", hasVision, metadata)
+	payload := buildTurnPayload(turn, turnTiming{start: startTime, duration: time.Since(startTime)}, "Anthropic", metadata)
 	metering.ApplyChatCapture(payload, metadata, func() metering.ChatCapture { return messageCapture(params, messageReply(resp.Content)) })
 	sendTurnRecords(m.parent.metering, payload, turn.passes, "")
 
@@ -263,8 +261,6 @@ func (m *MessagesInterface) createMessageBedrock(ctx context.Context, params ant
 		return m.bedrockFailed(ctx, params, metadata, nil, err)
 	}
 
-	hasVision := DetectVisionContent(params.Messages)
-
 	var resp *anthropic.Message
 
 	err = resilience.WithRetry(ctx, func() error {
@@ -278,12 +274,12 @@ func (m *MessagesInterface) createMessageBedrock(ctx context.Context, params ant
 	}, nil)
 
 	if err != nil {
-		return m.bedrockFailed(ctx, params, metadata, &bedrockCall{model: recordedModel, start: startTime, hasVision: hasVision}, err)
+		return m.bedrockFailed(ctx, params, metadata, &bedrockCall{model: recordedModel, start: startTime}, err)
 	}
 
 	turn := messageTurnUsage(resp)
 	turn.model = recordedModel
-	payload := buildTurnPayload(turn, turnTiming{start: startTime, duration: time.Since(startTime)}, "AWS", hasVision, metadata)
+	payload := buildTurnPayload(turn, turnTiming{start: startTime, duration: time.Since(startTime)}, "AWS", metadata)
 	metering.ApplyChatCapture(payload, metadata, func() metering.ChatCapture { return messageCapture(params, messageReply(resp.Content)) })
 	sendTurnRecords(m.parent.metering, payload, turn.passes, "")
 
@@ -306,12 +302,11 @@ func (m *MessagesInterface) createMessageStreamAnthropic(ctx context.Context, pa
 		return nil, err
 	}
 
-	hasVision := DetectVisionContent(params.Messages)
 	startTime := time.Now()
 	stream := m.client.Messages.NewStreaming(ctx, params)
 
 	streamMetadata := buildStreamMetadata(metadata, string(params.Model))
-	wrapper := newStreamingWrapper(stream, m.config, streamMetadata, m, string(params.Model), "Anthropic", hasVision, startTime)
+	wrapper := newStreamingWrapper(stream, m.config, streamMetadata, m, string(params.Model), "Anthropic", startTime)
 	wrapper.captureRequest(params)
 
 	inputTokens := estimateInputTokens(params)
@@ -332,7 +327,6 @@ func (m *MessagesInterface) createMessageStreamBedrock(ctx context.Context, para
 		return m.bedrockStreamFailed(ctx, params, metadata, nil, err)
 	}
 
-	hasVision := DetectVisionContent(params.Messages)
 	startTime := time.Now()
 
 	var stream interface{}
@@ -348,11 +342,11 @@ func (m *MessagesInterface) createMessageStreamBedrock(ctx context.Context, para
 	}, nil)
 
 	if err != nil {
-		return m.bedrockStreamFailed(ctx, params, metadata, &bedrockCall{model: recordedModel, start: startTime, hasVision: hasVision, streamed: true}, err)
+		return m.bedrockStreamFailed(ctx, params, metadata, &bedrockCall{model: recordedModel, start: startTime, streamed: true}, err)
 	}
 
 	streamMetadata := buildStreamMetadata(metadata, recordedModel)
-	wrapper := newStreamingWrapper(stream, m.config, streamMetadata, m, recordedModel, "AWS", hasVision, startTime)
+	wrapper := newStreamingWrapper(stream, m.config, streamMetadata, m, recordedModel, "AWS", startTime)
 	wrapper.captureRequest(params)
 
 	inputTokens := estimateInputTokens(params)
@@ -365,10 +359,9 @@ func (m *MessagesInterface) createMessageStreamBedrock(ctx context.Context, para
 // when the SDK could not set the call up. A call re-sent to the Anthropic API
 // is recorded by that attempt instead.
 type bedrockCall struct {
-	model     string
-	start     time.Time
-	hasVision bool
-	streamed  bool
+	model    string
+	start    time.Time
+	streamed bool
 }
 
 // recordBedrockFailure skips a request the SDK refused to send.
@@ -377,7 +370,7 @@ func (m *MessagesInterface) recordBedrockFailure(call *bedrockCall, metadata map
 		return
 	}
 	timing := turnTiming{start: call.start, duration: time.Since(call.start), streamed: call.streamed}
-	m.parent.metering.Send(buildFailedTurnPayload(turnUsage{model: call.model}, timing, "AWS", call.hasVision, metadata, err))
+	m.parent.metering.Send(buildFailedTurnPayload(turnUsage{model: call.model}, timing, "AWS", metadata, err))
 }
 
 func (m *MessagesInterface) bedrockFailed(ctx context.Context, params anthropic.MessageNewParams, metadata map[string]interface{}, call *bedrockCall, err error) (*anthropic.Message, error) {

@@ -51,6 +51,10 @@ func truncateTicketID(ticketID string) string {
 	return truncateUTF16("ticketId", ticketID, maxTicketIDUnits)
 }
 
+func utf16Length(value string) int {
+	return len(utf16.Encode([]rune(value)))
+}
+
 func truncateUTF16(key, value string, maxUnits int) string {
 	units := 0
 	for i, r := range value {
@@ -101,21 +105,23 @@ func warnDroppedMetadataNumber(key string, value float64) {
 	core.Warn("[METERING] dropping %s from request metadata: %v is not a finite number; the record is sent without it", key, value)
 }
 
-// retryNumberFromMetadata reads a retryNumber given as an int or a float64,
-// cutting a fraction off as before; ok is false when value is neither or is
-// not a count the platform accepts, in which case a warning names it.
+// retryNumberFromMetadata reads a retryNumber given as any number usage
+// metadata accepts, cutting a fraction off as before; ok is false when value
+// is not a number or is not a count the platform accepts, in which case a
+// warning names it.
 func retryNumberFromMetadata(value interface{}) (retry int, ok bool) {
-	switch v := value.(type) {
-	case int:
+	if v, isInt := value.(int); isInt {
 		retry = v
-	case float64:
-		if !isFinite(v) || v < 0 || v >= maxRetryNumber+1 {
-			warnDroppedRetryNumber(v, "request metadata")
+	} else {
+		f, isNumber := metadataNumber(value)
+		if !isNumber {
 			return 0, false
 		}
-		retry = int(v)
-	default:
-		return 0, false
+		if !isFinite(f) || f < 0 || f >= maxRetryNumber+1 {
+			warnDroppedRetryNumber(f, "request metadata")
+			return 0, false
+		}
+		retry = int(f)
 	}
 	if !isSendableRetryNumber(retry) {
 		warnDroppedRetryNumber(retry, "request metadata")

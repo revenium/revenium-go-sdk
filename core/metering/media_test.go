@@ -56,7 +56,7 @@ func TestAudioPricingFields_AreSentAtTopLevel(t *testing.T) {
 func TestMediaFields_StayOffRecordsThatDoNotSetThem(t *testing.T) {
 	fields := wireFields(t, NewPayload(OperationChat, "gpt-4.1-nano", "OPENAI").Build())
 
-	for _, name := range []string{"billingUnit", "resolution", "quality", "style", "format", "characterCount", "inputAudioTokenCount", "language", "targetLanguage", "responseFormat", "voice", "speed"} {
+	for _, name := range append([]string{"billingUnit", "resolution", "quality", "style", "format", "characterCount", "inputAudioTokenCount", "language", "targetLanguage", "responseFormat", "voice", "speed"}, audioOnlyFields...) {
 		assert.NotContains(t, fields, name)
 	}
 }

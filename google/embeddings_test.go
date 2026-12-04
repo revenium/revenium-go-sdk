@@ -42,6 +42,7 @@ func assertEmbeddingTokens(t *testing.T, record map[string]interface{}, tokens f
 	assert.Equal(t, tokens, record["inputTokenCount"])
 	assert.Equal(t, tokens, record["totalTokenCount"])
 	assert.Equal(t, float64(0), record["outputTokenCount"])
+	assert.NotContains(t, record, "attributes")
 }
 
 func TestVertexEmbeddingRecordsReportedTokenCount(t *testing.T) {

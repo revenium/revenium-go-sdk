@@ -3,7 +3,7 @@ module github.com/revenium/revenium-go-sdk/grok
 go 1.21
 
 require (
-	github.com/revenium/revenium-go-sdk/core v1.1.9
+	github.com/revenium/revenium-go-sdk/core v1.2.0
 	github.com/stretchr/testify v1.11.1
 )
 

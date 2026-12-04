@@ -91,6 +91,42 @@ func TestJobResourceJSONUnmarshal(t *testing.T) {
 	assert.Nil(t, resource.Name)
 }
 
+const supportTriageAgentJSON = `{"id": "JMwX9g4", "displayName": "Support Triage", "telemetryKey": "support_triage_agent"}`
+
+var supportTriageAgent = &JobAgent{ID: "JMwX9g4", DisplayName: "Support Triage", TelemetryKey: "support_triage_agent"}
+
+func TestJobResourceDecodesAgent(t *testing.T) {
+	tests := []struct {
+		name     string
+		agent    string
+		expected *JobAgent
+	}{
+		{
+			name:     "with agent",
+			agent:    `,"agent": ` + supportTriageAgentJSON,
+			expected: supportTriageAgent,
+		},
+		{
+			name:  "null agent",
+			agent: `,"agent": null`,
+		},
+		{
+			name: "no agent",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := `{"id": "job-1", "agenticJobId": "test-123", "hasOutcome": false` + tt.agent + `}`
+
+			var resource JobResource
+			require.NoError(t, json.Unmarshal([]byte(raw), &resource))
+
+			assert.Equal(t, tt.expected, resource.Agent)
+		})
+	}
+}
+
 func TestJobROIResourceJSONUnmarshal(t *testing.T) {
 	raw := `{
 		"agenticJobId": "loan-app-123",

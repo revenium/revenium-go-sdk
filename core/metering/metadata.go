@@ -28,15 +28,12 @@ var stringFields = map[string]*func(*MeteringPayload) *string{
 	"environment":         strSetter(func(p *MeteringPayload) *string { return &p.Environment }),
 	"region":              strSetter(func(p *MeteringPayload) *string { return &p.Region }),
 	"credentialAlias":     strSetter(func(p *MeteringPayload) *string { return &p.CredentialAlias }),
-	"taskId":              strSetter(func(p *MeteringPayload) *string { return &p.TaskID }),
 	"videoJobId":          strSetter(func(p *MeteringPayload) *string { return &p.VideoJobID }),
-	"audioJobId":          strSetter(func(p *MeteringPayload) *string { return &p.AudioJobID }),
 	"modelSource":         strSetter(func(p *MeteringPayload) *string { return &p.ModelSource }),
 	"systemFingerprint":   strSetter(func(p *MeteringPayload) *string { return &p.SystemFingerprint }),
 	"errorReason":         nil,
 	"transactionId":       strSetter(func(p *MeteringPayload) *string { return &p.TransactionID }),
 	"idempotencyKey":      strSetter(func(p *MeteringPayload) *string { return &p.IdempotencyKey }),
-	"failureCode":         strSetter(func(p *MeteringPayload) *string { return &p.FailureCode }),
 }
 
 var floatFields = map[string]func(*MeteringPayload, float64){
@@ -134,7 +131,23 @@ func metadataNumber(val interface{}) (float64, bool) {
 		return float64(v), true
 	case int:
 		return float64(v), true
+	case int8:
+		return float64(v), true
+	case int16:
+		return float64(v), true
+	case int32:
+		return float64(v), true
 	case int64:
+		return float64(v), true
+	case uint:
+		return float64(v), true
+	case uint8:
+		return float64(v), true
+	case uint16:
+		return float64(v), true
+	case uint32:
+		return float64(v), true
+	case uint64:
 		return float64(v), true
 	case json.Number:
 		f, err := v.Float64()

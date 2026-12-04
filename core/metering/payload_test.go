@@ -104,13 +104,11 @@ func TestPayloadBuilder_JSONWireFormat(t *testing.T) {
 func TestPayloadBuilder_ImageBilling(t *testing.T) {
 	p := NewPayload(OperationImage, "flux/dev", "fal_ai").
 		WithImageBilling(4, 4).
-		WithAttributes(map[string]interface{}{"width": 1024, "height": 1024}).
 		Build()
 
 	assert.Equal(t, "IMAGE", p.OperationType)
 	assert.Equal(t, 4, *p.ActualImageCount)
 	assert.Equal(t, 4, *p.RequestedImageCount)
-	assert.Equal(t, 1024, p.Attributes["width"])
 }
 
 func TestPayloadBuilder_VideoDuration(t *testing.T) {
@@ -297,4 +295,32 @@ func TestNewPayload_OmitsCacheCreationByTTLByDefault(t *testing.T) {
 
 	assert.NotContains(t, m, "cacheCreation5mTokenCount")
 	assert.NotContains(t, m, "cacheCreation1hTokenCount")
+	assert.NotContains(t, m, "cacheCreation12hTokenCount")
+}
+
+func TestPayloadBuilder_InferenceGeoThePlatformWouldRefuseIsLeftOff(t *testing.T) {
+	data, err := json.Marshal(NewPayload(OperationChat, "claude-haiku-4-5", "Anthropic").WithInferenceGeo("us east").Build())
+	require.NoError(t, err)
+
+	var m map[string]interface{}
+	require.NoError(t, json.Unmarshal(data, &m))
+
+	assert.NotContains(t, m, "inferenceGeo")
+}
+
+func TestPayloadBuilder_InferenceGeoReachesCompletionRecordsOnly(t *testing.T) {
+	for op, want := range map[OperationType]interface{}{
+		OperationChat:  "us",
+		OperationImage: nil,
+		OperationAudio: nil,
+		OperationVideo: nil,
+	} {
+		data, err := json.Marshal(NewPayload(op, "model", "Provider").WithInferenceGeo("us").Build())
+		require.NoError(t, err)
+
+		var m map[string]interface{}
+		require.NoError(t, json.Unmarshal(data, &m))
+
+		assert.Equal(t, want, m["inferenceGeo"], op)
+	}
 }

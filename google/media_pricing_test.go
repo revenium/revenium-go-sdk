@@ -48,7 +48,59 @@ func TestVertexImagenUpscaleRecord_CarriesCatalogIdentity(t *testing.T) {
 	assert.Equal(t, "vertex_ai/imagen-4.0-upscale-preview", record["model"])
 	assert.Equal(t, "upscale", record["operationSubtype"])
 	assert.Equal(t, "PER_IMAGE", record["billingUnit"])
+	assert.Equal(t, true, record["sourceImageProvided"])
+	assert.NotContains(t, record, "revisedPromptProvided")
 	assert.NotContains(t, record, "attributes")
+}
+
+func enhancedPromptPredictions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, `{"predictions":[{"bytesBase64Encoded":"aGk=","mimeType":"image/png","prompt":"a fluffy tabby cat"}]}`)
+}
+
+func generateImagenImage(m *ModelsInterface) error {
+	_, err := m.GenerateImage(context.Background(), imagenModel, "a cat", &genai.GenerateImagesConfig{NumberOfImages: 1})
+	return err
+}
+
+func editImagenImage(m *ModelsInterface) error {
+	_, err := m.EditImage(context.Background(), "imagen-3.0-capability-001", "add a hat",
+		[]genai.ReferenceImage{genai.NewRawReferenceImage(&genai.Image{ImageBytes: []byte("hi"), MIMEType: "image/png"}, 1)}, &genai.EditImageConfig{})
+	return err
+}
+
+func TestVertexImagenRecord_SaysWhetherGoogleEnhancedThePrompt(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		call    func(m *ModelsInterface) error
+		want    bool
+	}{
+		{name: "generate with enhanced prompt", handler: enhancedPromptPredictions, call: generateImagenImage, want: true},
+		{name: "generate without enhanced prompt", handler: imagenPredictions, call: generateImagenImage, want: false},
+		{name: "edit with enhanced prompt", handler: enhancedPromptPredictions, call: editImagenImage, want: true},
+		{name: "edit without enhanced prompt", handler: imagenPredictions, call: editImagenImage, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newStubbedClient(t, ProviderVertexAI, tc.handler)
+
+			require.NoError(t, tc.call(c.client.Models()))
+
+			assert.Equal(t, tc.want, singleRecord(t, c)["revisedPromptProvided"])
+		})
+	}
+}
+
+func TestVertexImagenRecord_MarksOnlyCallsThatSendASourceImage(t *testing.T) {
+	edit := newStubbedClient(t, ProviderVertexAI, imagenPredictions)
+	require.NoError(t, editImagenImage(edit.client.Models()))
+	generate := newStubbedClient(t, ProviderVertexAI, imagenPredictions)
+	require.NoError(t, generateImagenImage(generate.client.Models()))
+
+	edited := singleRecord(t, edit)
+	assert.Equal(t, "edit", edited["operationSubtype"])
+	assert.Equal(t, true, edited["sourceImageProvided"])
+	assert.NotContains(t, singleRecord(t, generate), "sourceImageProvided")
 }
 
 func TestGeminiImagenRefusedByGenaiBeforeAnyRequestIsNotRecorded(t *testing.T) {

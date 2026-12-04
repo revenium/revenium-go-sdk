@@ -10,7 +10,7 @@ require (
 	github.com/anthropics/anthropic-sdk-go v1.76.0
 	github.com/openai/openai-go/v3 v3.66.0
 	github.com/revenium/revenium-go-sdk/anthropic v1.1.4
-	github.com/revenium/revenium-go-sdk/core v1.1.9
+	github.com/revenium/revenium-go-sdk/core v1.2.0
 	github.com/revenium/revenium-go-sdk/fal v1.1.4
 	github.com/revenium/revenium-go-sdk/google v1.1.4
 	github.com/revenium/revenium-go-sdk/litellm v1.1.4

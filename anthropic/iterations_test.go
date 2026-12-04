@@ -41,7 +41,7 @@ var (
 )
 
 func turnUsageJSON(iterations string) string {
-	usage := fmt.Sprintf(`"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":0`,
+	usage := fmt.Sprintf(`"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":0,"inference_geo":"us"`,
 		turnInputTokens, turnOutputTokens, turnCacheReads)
 	if iterations != "" {
 		usage += `,"iterations":` + iterations
@@ -56,7 +56,7 @@ func turnMessageJSON(iterations string) string {
 
 func turnStreamEvents(iterations string) []string {
 	start := `{"type":"message_start","message":{"id":"msg_adv","type":"message","role":"assistant","model":"` + executorModel + `",` +
-		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":4,"cache_creation_input_tokens":0}}}`
+		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":4,"cache_creation_input_tokens":0,"inference_geo":"us"}}}`
 	return []string{
 		start,
 		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
@@ -180,17 +180,36 @@ func TestAdvisorAndCompactionPassesAreRecordedAtTheirOwnModel(t *testing.T) {
 			assert.Equal(t, executorModel, main["model"])
 			assert.Equal(t, surface.streamed, main["isStreamed"])
 			assert.Equal(t, "trace-adv", main["traceId"])
+			assert.Equal(t, "us", main["inferenceGeo"])
 			assert.NotContains(t, main, "parentTransactionId")
 
 			require.NotNil(t, advisor)
 			assertPassRecord(t, main, advisor, 1, advisorPass, advisorModel, [5]float64{823, 1612, 40, 7, 0})
 			assert.Equal(t, 40.0, advisor["cacheCreation5mTokenCount"])
 			assert.Equal(t, 0.0, advisor["cacheCreation1hTokenCount"])
+			assert.Equal(t, "us", advisor["inferenceGeo"])
 
 			require.NotNil(t, compaction)
 			assertPassRecord(t, main, compaction, 2, compactionPass, executorModel, [5]float64{1800, 350, 0, 0, 0})
 			assert.NotContains(t, compaction, "cacheCreation5mTokenCount")
 			assert.NotContains(t, compaction, "cacheCreation1hTokenCount")
+			assert.Equal(t, "us", compaction["inferenceGeo"])
+		})
+	}
+}
+
+func TestUsageMetadataInferenceGeoOverridesTheOneAnthropicReports(t *testing.T) {
+	for _, surface := range turnSurfaces {
+		t.Run(surface.name, func(t *testing.T) {
+			serveTurn(t, advisedIterations)
+			r, mock := newMeteredAnthropic(t)
+			ctx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"inferenceGeo": "eu"})
+
+			surface.call(t, r, ctx)
+
+			for _, record := range flushedRecords(t, r, mock, 3) {
+				assert.Equal(t, "eu", record["inferenceGeo"], record["operationSubtype"])
+			}
 		})
 	}
 }
@@ -433,17 +452,14 @@ func TestPassRecordSharesNoMutableStateWithTheCallsRecord(t *testing.T) {
 		IdempotencyKey: "key-1",
 		Model:          executorModel,
 		Temperature:    &temperature,
-		Attributes:     map[string]interface{}{"hasVision": true},
 		Subscriber:     map[string]interface{}{"email": "go-bughunt@example.com", "credential": map[string]interface{}{"name": "k"}},
 	}
 
 	pass := iterationRecord(main, advisorPassFixture(), "")
-	pass.Attributes["extra"] = 1
 	pass.Subscriber["email"] = "someone-else@example.com"
 	pass.Subscriber["credential"].(map[string]interface{})["name"] = "changed"
 	*pass.Temperature = 0.9
 
-	assert.Equal(t, map[string]interface{}{"hasVision": true}, main.Attributes)
 	assert.Equal(t, map[string]interface{}{"email": "go-bughunt@example.com", "credential": map[string]interface{}{"name": "k"}}, main.Subscriber)
 	assert.Equal(t, 0.2, *main.Temperature)
 	assert.Equal(t, "key-1-iteration-1", pass.IdempotencyKey)
@@ -452,23 +468,26 @@ func TestPassRecordSharesNoMutableStateWithTheCallsRecord(t *testing.T) {
 var (
 	passOwnFields = fieldSet("IdempotencyKey", "TransactionID", "ParentTransactionID", "OperationSubtype", "Model",
 		"InputTokenCount", "OutputTokenCount", "TotalTokenCount", "ReasoningTokenCount", "CacheCreationTokenCount",
-		"CacheReadTokenCount", "CacheCreation5mTokenCount", "CacheCreation1hTokenCount", "StopReason")
+		"CacheReadTokenCount", "CacheCreation5mTokenCount", "CacheCreation1hTokenCount", "CacheCreation12hTokenCount", "StopReason")
 	inheritedFromCall = fieldSet("CostType", "IsStreamed", "OperationType", "Provider", "MiddlewareSource", "ModelSource",
 		"RequestTime", "ResponseTime", "RequestDuration", "CompletionStartTime", "TimeToFirstToken", "SystemFingerprint",
-		"Temperature", "Attributes", "OrganizationName", "ProductName", "TaskType", "Agent", "AgentVersion",
+		"Temperature", "OrganizationName", "ProductName", "TaskType", "Agent", "AgentVersion",
 		"SquadID", "SquadName", "SquadRole", "SubscriptionID", "TraceID", "TraceType", "TraceName", "TransactionName",
 		"TicketID", "AgenticJobID", "AgenticJobName", "AgenticJobType", "AgenticJobVersion", "Environment", "Region",
-		"RetryNumber", "CredentialAlias", "Subscriber", "TaskID", "CodingAssistantAccountUUID",
-		"Effort", "SpeedMode", "QuerySource", "SubagentType", "PromptID", "PromptLength", "ClientSurface",
+		"RetryNumber", "CredentialAlias", "Subscriber", "CodingAssistantAccountUUID",
+		"CCRSessionID", "Entrypoint", "ModelHost", "SubscriberEmailSource",
+		"Effort", "SpeedMode", "InferenceGeo", "QuerySource", "SubagentType", "PromptID", "PromptLength", "ClientSurface",
 		"SkillName", "SkillInvocationTrigger", "SkillSource", "SkillKind", "SkillPluginName", "SkillMarketplaceName")
 	clearedOnPass = fieldSet("ErrorReason", "ErrorCode", "CompletionStatus", "FailureCode", "ResponseQualityScore", "MediationLatency",
 		"InputTokenCost", "OutputTokenCost", "CacheCreationTokenCost", "CacheReadTokenCost", "TotalCost",
 		"InputMessages", "OutputResponse", "PromptsTruncated", "SystemPrompt",
-		"BillingSkipped", "PricingTier", "RequestedServiceTier", "ActualServiceTier", "PriorityTier",
+		"BillingSkipped", "SkipReason", "PricingTier", "RequestedServiceTier", "ActualServiceTier", "PriorityTier",
 		"SubscriptionTier", "CostMultiplier", "SourceTransactionID",
-		"ActualImageCount", "RequestedImageCount", "DurationSeconds", "RequestedDurationSeconds", "BillingUnit",
+		"ActualImageCount", "RequestedImageCount", "RevisedPromptProvided", "SourceImageProvided",
+		"DurationSeconds", "RequestedDurationSeconds", "BillingUnit",
 		"Resolution", "Quality", "Style", "Format", "CharacterCount", "InputAudioTokenCount", "Language",
-		"TargetLanguage", "ResponseFormat", "Voice", "Speed", "VideoJobID", "AudioJobID")
+		"TargetLanguage", "ResponseFormat", "Voice", "Speed", "OutputAudioTokenCount", "SampleRate", "SourceLanguage",
+		"AudioFormat", "IsRealtime", "VideoJobID", "AudioJobID", "Attributes", "TaskID")
 )
 
 func fieldSet(names ...string) map[string]bool {
@@ -555,6 +574,16 @@ func TestEveryRecordFieldIsClassifiedForPassRecords(t *testing.T) {
 	}
 }
 
+func TestEveryPassClassificationNamesARecordField(t *testing.T) {
+	payloadType := reflect.TypeOf(metering.MeteringPayload{})
+	for _, classification := range []map[string]bool{passOwnFields, inheritedFromCall, clearedOnPass} {
+		for name := range classification {
+			_, ok := payloadType.FieldByName(name)
+			assert.True(t, ok, "%s is classified for pass records but MeteringPayload has no such field", name)
+		}
+	}
+}
+
 func TestPassesOfACallWithASpeedModeAreRecordedWithIt(t *testing.T) {
 	serveTurn(t, advisedIterations)
 	r, mock := newMeteredAnthropic(t)
@@ -570,6 +599,28 @@ func TestPassesOfACallWithASpeedModeAreRecordedWithIt(t *testing.T) {
 	}
 }
 
+func TestPassesOfACodingAssistantCallCarryItsOrigin(t *testing.T) {
+	serveTurn(t, advisedIterations)
+	r, mock := newMeteredAnthropic(t)
+	origin := map[string]interface{}{
+		"ccrSessionId":          "cse_01HZX3W9QK2M7N4P5R6S8T0V1Y",
+		"entrypoint":            "sdk-cli",
+		"modelHost":             "bedrock",
+		"subscriberEmailSource": "cli-flag",
+	}
+	ctx := core.WithUsageMetadata(context.Background(), origin)
+
+	_, err := r.BetaMessages().CreateMessage(ctx, advisedBetaParams())
+	require.NoError(t, err)
+
+	records := recordsBySubtype(flushedRecords(t, r, mock, 3))
+	for _, subtype := range []string{"", advisorPass, compactionPass} {
+		for key, want := range origin {
+			assert.Equal(t, want, records[subtype][key], "%s on %q", key, subtype)
+		}
+	}
+}
+
 type subscriberTeam struct {
 	Members []string
 }
@@ -581,20 +632,22 @@ func TestPassRecordKeepsItsValuesWhenTheCallersTypedMetadataChangesLater(t *test
 	main := &metering.MeteringPayload{
 		TransactionID: "tx-1",
 		Model:         executorModel,
-		Subscriber:    map[string]interface{}{"email": "go-bughunt@example.com", "roles": roles, "team": team},
-		Attributes:    map[string]interface{}{"quotas": quotas, "tags": []interface{}{map[string]int{"weight": 1}}},
+		Subscriber: map[string]interface{}{
+			"email": "go-bughunt@example.com", "roles": roles, "team": team,
+			"quotas": quotas, "tags": []interface{}{map[string]int{"weight": 1}},
+		},
 	}
 
 	pass := iterationRecord(main, advisorPassFixture(), "")
 	roles[0] = "guest"
 	quotas["daily"] = 0
 	team.Members[0] = "bob"
-	main.Attributes["tags"].([]interface{})[0].(map[string]int)["weight"] = 9
+	main.Subscriber["tags"].([]interface{})[0].(map[string]int)["weight"] = 9
 
 	assert.Equal(t, []string{"admin"}, pass.Subscriber["roles"])
 	assert.Equal(t, []string{"ana"}, pass.Subscriber["team"].(*subscriberTeam).Members)
-	assert.Equal(t, map[string]int{"daily": 10}, pass.Attributes["quotas"])
-	assert.Equal(t, map[string]int{"weight": 1}, pass.Attributes["tags"].([]interface{})[0])
+	assert.Equal(t, map[string]int{"daily": 10}, pass.Subscriber["quotas"])
+	assert.Equal(t, map[string]int{"weight": 1}, pass.Subscriber["tags"].([]interface{})[0])
 }
 
 type teamNode struct {
@@ -611,13 +664,12 @@ func TestPassRecordCopiesCallerMetadataThatRefersBackToItself(t *testing.T) {
 	main := &metering.MeteringPayload{
 		TransactionID: "tx-1",
 		Model:         executorModel,
-		Attributes:    map[string]interface{}{"loop": selfReferencing},
-		Subscriber:    map[string]interface{}{"email": "go-bughunt@example.com", "team": root},
+		Subscriber:    map[string]interface{}{"email": "go-bughunt@example.com", "team": root, "loop": selfReferencing},
 	}
 
 	pass := iterationRecord(main, advisorPassFixture(), "")
 
-	copiedLoop := pass.Attributes["loop"].(map[string]interface{})
+	copiedLoop := pass.Subscriber["loop"].(map[string]interface{})
 	assert.Equal(t, reflect.ValueOf(copiedLoop).Pointer(), reflect.ValueOf(copiedLoop["self"]).Pointer(), "the copy keeps the cycle")
 	assert.NotEqual(t, reflect.ValueOf(selfReferencing).Pointer(), reflect.ValueOf(copiedLoop).Pointer(), "the copy is not the caller's map")
 	copiedRoot := pass.Subscriber["team"].(*teamNode)

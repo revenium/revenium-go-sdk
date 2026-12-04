@@ -44,3 +44,33 @@ func fillUnsetFields(payload *MeteringPayload, defaults map[string]interface{}) 
 		}
 	}
 }
+
+func fillImageRecordDefaults(payload *MeteringPayload) {
+	if OperationType(payload.OperationType) != OperationImage {
+		return
+	}
+	if zeroUnsetImageCount(payload) {
+		core.Warn("[METERING] image record for model %s has no actualImageCount; sending 0, so Revenium bills it as 0 images", payload.Model)
+	}
+	inferSourceImageProvided(payload)
+}
+
+func zeroUnsetImageCount(payload *MeteringPayload) bool {
+	if payload.ActualImageCount != nil {
+		return false
+	}
+	zero := 0
+	payload.ActualImageCount = &zero
+	return true
+}
+
+func inferSourceImageProvided(payload *MeteringPayload) {
+	if payload.SourceImageProvided != nil {
+		return
+	}
+	if _, ok := sourceImageSubtypes[payload.OperationSubtype]; !ok {
+		return
+	}
+	provided := true
+	payload.SourceImageProvided = &provided
+}

@@ -6,11 +6,13 @@ import (
 )
 
 // ruleStaleAfter bounds how long a loaded rule set keeps deciding calls
-// after the endpoint stops answering. Past it the engine fails open, like
-// an engine that never fetched, so a stale BLOCK (for example a budget the
-// operator has since raised) cannot outlive the outage indefinitely. Ten
-// missed polls is well past any transient blip.
-const ruleStaleAfter = 10 * pollInterval
+// after the last successful fetch, whatever the poll interval. Past it the
+// engine fails open, like an engine that never fetched, so a stale BLOCK
+// (for example a budget the operator has since raised) cannot outlive an
+// outage indefinitely. Rules outlive a healthy poll only while the interval
+// plus maxJitter plus fetchTimeout stays under it, which maxPollInterval in
+// poller.go does not enforce.
+const ruleStaleAfter = 5 * time.Minute
 
 // cache is a thread-safe in-memory store for one team's rule set.
 type cache struct {

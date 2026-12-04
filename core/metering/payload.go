@@ -31,8 +31,9 @@ type MeteringPayload struct {
 	MiddlewareSource        string `json:"middlewareSource"`
 	ModelSource             string `json:"modelSource,omitempty"`
 
-	CacheCreation5mTokenCount *int64 `json:"cacheCreation5mTokenCount,omitempty"`
-	CacheCreation1hTokenCount *int64 `json:"cacheCreation1hTokenCount,omitempty"`
+	CacheCreation5mTokenCount  *int64 `json:"cacheCreation5mTokenCount,omitempty"`
+	CacheCreation1hTokenCount  *int64 `json:"cacheCreation1hTokenCount,omitempty"`
+	CacheCreation12hTokenCount *int64 `json:"cacheCreation12hTokenCount,omitempty"`
 
 	SystemFingerprint string   `json:"systemFingerprint,omitempty"`
 	Temperature       *float64 `json:"temperature,omitempty"`
@@ -42,23 +43,29 @@ type MeteringPayload struct {
 	// endpoint keeps no stop reason.
 	CompletionStatus string `json:"completionStatus,omitempty"`
 
-	ActualImageCount         *int                   `json:"actualImageCount,omitempty"`
-	RequestedImageCount      *int                   `json:"requestedImageCount,omitempty"`
-	DurationSeconds          *float64               `json:"durationSeconds,omitempty"`
-	RequestedDurationSeconds *float64               `json:"requestedDurationSeconds,omitempty"`
-	BillingUnit              BillingUnit            `json:"billingUnit,omitempty"`
-	Resolution               string                 `json:"resolution,omitempty"`
-	Quality                  string                 `json:"quality,omitempty"`
-	Style                    string                 `json:"style,omitempty"`
-	Format                   string                 `json:"format,omitempty"`
-	CharacterCount           *int64                 `json:"characterCount,omitempty"`
-	InputAudioTokenCount     *int64                 `json:"inputAudioTokenCount,omitempty"`
-	Language                 string                 `json:"language,omitempty"`
-	TargetLanguage           string                 `json:"targetLanguage,omitempty"`
-	ResponseFormat           string                 `json:"responseFormat,omitempty"`
-	Voice                    string                 `json:"voice,omitempty"`
-	Speed                    *float64               `json:"speed,omitempty"`
-	Attributes               map[string]interface{} `json:"attributes,omitempty"`
+	ActualImageCount         *int        `json:"actualImageCount,omitempty"`
+	RequestedImageCount      *int        `json:"requestedImageCount,omitempty"`
+	RevisedPromptProvided    *bool       `json:"revisedPromptProvided,omitempty"`
+	SourceImageProvided      *bool       `json:"sourceImageProvided,omitempty"`
+	DurationSeconds          *float64    `json:"durationSeconds,omitempty"`
+	RequestedDurationSeconds *float64    `json:"requestedDurationSeconds,omitempty"`
+	BillingUnit              BillingUnit `json:"billingUnit,omitempty"`
+	Resolution               string      `json:"resolution,omitempty"`
+	Quality                  string      `json:"quality,omitempty"`
+	Style                    string      `json:"style,omitempty"`
+	Format                   string      `json:"format,omitempty"`
+	CharacterCount           *int64      `json:"characterCount,omitempty"`
+	InputAudioTokenCount     *int64      `json:"inputAudioTokenCount,omitempty"`
+	OutputAudioTokenCount    *int64      `json:"outputAudioTokenCount,omitempty"`
+	SampleRate               *int32      `json:"sampleRate,omitempty"`
+	SourceLanguage           string      `json:"sourceLanguage,omitempty"`
+	AudioFormat              string      `json:"audioFormat,omitempty"`
+	IsRealtime               *bool       `json:"isRealtime,omitempty"`
+	Language                 string      `json:"language,omitempty"`
+	TargetLanguage           string      `json:"targetLanguage,omitempty"`
+	ResponseFormat           string      `json:"responseFormat,omitempty"`
+	Voice                    string      `json:"voice,omitempty"`
+	Speed                    *float64    `json:"speed,omitempty"`
 
 	InputMessages    string `json:"inputMessages,omitempty"`
 	OutputResponse   string `json:"outputResponse,omitempty"`
@@ -84,9 +91,7 @@ type MeteringPayload struct {
 	RetryNumber          *int                   `json:"retryNumber,omitempty"`
 	CredentialAlias      string                 `json:"-"`
 	Subscriber           map[string]interface{} `json:"subscriber,omitempty"`
-	TaskID               string                 `json:"taskId,omitempty"`
 	VideoJobID           string                 `json:"videoJobId,omitempty"`
-	AudioJobID           string                 `json:"audioJobId,omitempty"`
 	ResponseQualityScore *float64               `json:"responseQualityScore,omitempty"`
 	MediationLatency     *float64               `json:"mediationLatency,omitempty"`
 
@@ -96,6 +101,7 @@ type MeteringPayload struct {
 	SquadRole                  string   `json:"squadRole,omitempty"`
 	SystemPrompt               string   `json:"systemPrompt,omitempty"`
 	BillingSkipped             *bool    `json:"billingSkipped,omitempty"`
+	SkipReason                 string   `json:"skipReason,omitempty"`
 	PricingTier                string   `json:"pricingTier,omitempty"`
 	RequestedServiceTier       string   `json:"requestedServiceTier,omitempty"`
 	ActualServiceTier          string   `json:"actualServiceTier,omitempty"`
@@ -103,8 +109,13 @@ type MeteringPayload struct {
 	SubscriptionTier           string   `json:"subscriptionTier,omitempty"`
 	CostMultiplier             *float64 `json:"costMultiplier,omitempty"`
 	CodingAssistantAccountUUID string   `json:"codingAssistantAccountUuid,omitempty"`
+	CCRSessionID               string   `json:"ccrSessionId,omitempty"`
+	Entrypoint                 string   `json:"entrypoint,omitempty"`
+	ModelHost                  string   `json:"modelHost,omitempty"`
+	SubscriberEmailSource      string   `json:"subscriberEmailSource,omitempty"`
 	Effort                     string   `json:"effort,omitempty"`
 	SpeedMode                  string   `json:"-"`
+	InferenceGeo               string   `json:"inferenceGeo,omitempty"`
 	QuerySource                string   `json:"querySource,omitempty"`
 	SubagentType               string   `json:"subagentType,omitempty"`
 	PromptID                   string   `json:"promptId,omitempty"`
@@ -124,7 +135,14 @@ type MeteringPayload struct {
 	CacheReadTokenCost     *float64 `json:"cacheReadTokenCost,omitempty"`
 	TotalCost              *float64 `json:"totalCost,omitempty"`
 
-	FailureCode string `json:"failureCode,omitempty"`
+	// Deprecated: the metering API does not define it, so the value is not sent. Use the dedicated field, such as Resolution.
+	Attributes map[string]interface{} `json:"-"`
+	// Deprecated: the metering API does not define it, so the value is not sent. Use TransactionID or VideoJobID.
+	TaskID string `json:"-"`
+	// Deprecated: the metering API does not define it, so the value is not sent. Use TransactionID.
+	AudioJobID string `json:"-"`
+	// Deprecated: the metering API does not define it, so the value is not sent. Use ErrorReason.
+	FailureCode string `json:"-"`
 }
 
 // MarshalJSON sends SpeedMode, the speed mode of a completion ("fast" or
@@ -188,6 +206,16 @@ func (b *PayloadBuilder) WithCacheCreationByTTL(fiveMinute, oneHour *int64) *Pay
 	return b
 }
 
+func (b *PayloadBuilder) WithCacheCreation12h(twelveHour *int64) *PayloadBuilder {
+	b.payload.CacheCreation12hTokenCount = twelveHour
+	return b
+}
+
+func (b *PayloadBuilder) WithInferenceGeo(geo string) *PayloadBuilder {
+	applyRecordField(b.payload, "inferenceGeo", geo)
+	return b
+}
+
 func (b *PayloadBuilder) WithStreaming(isStreamed bool, timeToFirstToken int64, completionStartTime *time.Time) *PayloadBuilder {
 	b.payload.IsStreamed = isStreamed
 	b.payload.TimeToFirstToken = timeToFirstToken
@@ -247,6 +275,7 @@ func (b *PayloadBuilder) WithOperationSubtype(subtype string) *PayloadBuilder {
 	return b
 }
 
+// Deprecated: the metering API does not define it, so the value is not sent. Use the dedicated builder, such as WithResolution.
 func (b *PayloadBuilder) WithAttributes(attrs map[string]interface{}) *PayloadBuilder {
 	b.payload.Attributes = attrs
 	return b
@@ -275,6 +304,7 @@ func (b *PayloadBuilder) WithIdempotencyKey(key string) *PayloadBuilder {
 	return b
 }
 
+// Deprecated: the metering API does not define it, so the value is not sent. Use WithError.
 func (b *PayloadBuilder) WithFailureCode(code string) *PayloadBuilder {
 	if code != "" {
 		b.payload.FailureCode = code

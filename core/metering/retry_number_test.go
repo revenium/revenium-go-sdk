@@ -1,6 +1,7 @@
 package metering
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"testing"
@@ -30,6 +31,8 @@ func TestMeteringClient_OutOfRangeRetryNumberFromMetadataIsLeftOffAndTheRecordIs
 		"NaN":                          func(*testing.T) interface{} { return math.NaN() },
 		"negative int":                 func(*testing.T) interface{} { return -4 },
 		"negative float":               func(*testing.T) interface{} { return float64(-4) },
+		"negative int32":               func(*testing.T) interface{} { return int32(-4) },
+		"uint above the 32-bit limit":  func(*testing.T) interface{} { return uint64(math.MaxInt32) + 1 },
 		"float just above the limit":   func(*testing.T) interface{} { return float64(math.MaxInt32) + 1 },
 	}
 	for name, shape := range shapes {
@@ -49,7 +52,7 @@ func TestMeteringClient_OutOfRangeRetryNumberFromMetadataIsLeftOffAndTheRecordIs
 }
 
 func TestMeteringClient_RetryNumbersInsideThe32BitRangeAreSentUnchanged(t *testing.T) {
-	for _, value := range []interface{}{0, 7, math.MaxInt32, float64(math.MaxInt32), 2.9} {
+	for _, value := range []interface{}{0, 7, math.MaxInt32, float64(math.MaxInt32), 2.9, int32(4), uint16(5), json.Number("6")} {
 		clearRecordDefaults(t)
 		logger := useRecordingLogger(t)
 
@@ -61,10 +64,8 @@ func TestMeteringClient_RetryNumbersInsideThe32BitRangeAreSentUnchanged(t *testi
 }
 
 func toFloat(value interface{}) float64 {
-	if i, ok := value.(int); ok {
-		return float64(i)
-	}
-	return value.(float64)
+	f, _ := metadataNumber(value)
+	return f
 }
 
 func TestSendSync_RetryNumberSetOnTheRecordOutsideTheRangeIsLeftOff(t *testing.T) {

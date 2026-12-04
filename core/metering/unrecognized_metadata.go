@@ -25,6 +25,12 @@ var metadataKeysReadOutsideFieldTables = map[string]struct{}{
 	"usageMetadata":    {},
 }
 
+var retiredKeysSilencedUntilNextMinorRelease = map[string]struct{}{
+	"taskId":      {},
+	"audioJobId":  {},
+	"failureCode": {},
+}
+
 // maxWarnedMetadataKeys bounds the memory kept to warn once per key, since
 // the keys come from the caller and may be unbounded (an id used as a key).
 const maxWarnedMetadataKeys = 256
@@ -45,6 +51,9 @@ func isRecognizedMetadataKey(key string) bool {
 		return true
 	}
 	if isToolEventMetadataKey(key) {
+		return true
+	}
+	if _, ok := retiredKeysSilencedUntilNextMinorRelease[key]; ok {
 		return true
 	}
 	_, ok := metadataKeysReadOutsideFieldTables[key]

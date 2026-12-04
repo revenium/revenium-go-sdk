@@ -615,6 +615,7 @@ type BedrockStreamingWrapper struct {
 	cacheReadTokens     int64
 	cacheCreationTokens int64
 	cacheWrites         cacheWriteSplit
+	inferenceGeo        string
 	passes              []billedPass
 	stopReason          string
 	guardrailIntervened bool
@@ -706,6 +707,9 @@ func (bsw *BedrockStreamingWrapper) takeStreamEvent(event map[string]interface{}
 		takeReportedCount(&bsw.inputTokens, usage, "input_tokens")
 		takeReportedCount(&bsw.outputTokens, usage, "output_tokens")
 		takeReportedCount(&bsw.cacheReadTokens, usage, "cache_read_input_tokens")
+		if geo, ok := usage["inference_geo"].(string); ok {
+			bsw.inferenceGeo = geo
+		}
 		if passes, reported := billedPassesInDecodedUsage(usage); reported {
 			bsw.passes = passes
 		}
@@ -769,6 +773,12 @@ func (bsw *BedrockStreamingWrapper) reportedCacheWriteSplit() cacheWriteSplit {
 	bsw.mu.Lock()
 	defer bsw.mu.Unlock()
 	return bsw.cacheWrites
+}
+
+func (bsw *BedrockStreamingWrapper) reportedInferenceGeo() string {
+	bsw.mu.Lock()
+	defer bsw.mu.Unlock()
+	return bsw.inferenceGeo
 }
 
 func (bsw *BedrockStreamingWrapper) reportedBilledPasses() []billedPass {

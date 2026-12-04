@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	openaisdk "github.com/openai/openai-go/v3"
+	"github.com/revenium/revenium-go-sdk/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,14 +34,15 @@ func generateImage(params openaisdk.ImageGenerateParams) func(r *ReveniumOpenAI)
 	}
 }
 
-func speak(input string) func(r *ReveniumOpenAI) error {
+func speak(ctx context.Context, input string, format openaisdk.AudioSpeechNewParamsResponseFormat) func(r *ReveniumOpenAI) error {
 	return func(r *ReveniumOpenAI) error {
-		resp, err := r.Audio().Speech().Create(context.Background(), openaisdk.AudioSpeechNewParams{
+		resp, err := r.Audio().Speech().Create(ctx, openaisdk.AudioSpeechNewParams{
 			Input: input,
 			Model: openaisdk.SpeechModelTTS1,
 			Voice: openaisdk.AudioSpeechNewParamsVoiceUnion{
 				OfAudioSpeechNewsVoiceString2: openaisdk.String(string(openaisdk.AudioSpeechNewParamsVoiceString2Alloy)),
 			},
+			ResponseFormat: format,
 		})
 		if resp != nil {
 			resp.Body.Close()
@@ -102,10 +104,62 @@ func TestImageRecord_CarriesPricingFieldsAtTopLevel(t *testing.T) {
 	}
 }
 
+func TestImageRecord_SaysWhetherTheProviderRevisedThePrompt(t *testing.T) {
+	cases := []struct {
+		name     string
+		model    openaisdk.ImageModel
+		response string
+		want     bool
+	}{
+		{name: "dall-e-3 revised prompt", model: openaisdk.ImageModelDallE3, response: `{"created":1,"data":[{"url":"https://x/i.png","revised_prompt":"a tabby cat"}]}`, want: true},
+		{name: "gpt-image without revised prompt", model: openaisdk.ImageModelGPTImage1, response: `{"created":1,"data":[{"b64_json":"x"}]}`, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := recordProviderCall(t, directOpenAI, imageResponder(tc.response), generateImage(openaisdk.ImageGenerateParams{Prompt: "a cat", Model: tc.model}))
+
+			assert.Equal(t, tc.want, p["revisedPromptProvided"])
+		})
+	}
+}
+
+func TestImageRecord_MarksOnlyCallsThatSendASourceImage(t *testing.T) {
+	edit := func(r *ReveniumOpenAI) error {
+		_, err := r.Images().Edit(context.Background(), openaisdk.ImageEditParams{
+			Prompt: "a hat",
+			Image:  openaisdk.ImageEditParamsImageUnion{OfFile: imageFile()},
+		})
+		return err
+	}
+
+	edited := recordProviderCall(t, directOpenAI, imageResponder(imageReply), edit)
+	generated := recordProviderCall(t, directOpenAI, imageResponder(imageReply), generateImage(openaisdk.ImageGenerateParams{Prompt: "a cat"}))
+
+	assert.Equal(t, true, edited["sourceImageProvided"])
+	assert.NotContains(t, generated, "sourceImageProvided")
+}
+
+func TestImageRecord_FailedEditIsMarkedAsHavingASourceImageAndNoImages(t *testing.T) {
+	p := recordProviderCall(t, directOpenAI, errorResponder(http.StatusBadRequest, `{"error":{"message":"invalid image","type":"invalid_request_error"}}`), func(r *ReveniumOpenAI) error {
+		_, err := r.Images().Edit(context.Background(), openaisdk.ImageEditParams{
+			Prompt: "a hat",
+			Image:  openaisdk.ImageEditParamsImageUnion{OfFile: imageFile()},
+		})
+		require.Error(t, err)
+		return nil
+	})
+
+	assert.Equal(t, "ERROR", p["stopReason"])
+	assert.Equal(t, "edit", p["operationSubtype"])
+	assert.Equal(t, true, p["sourceImageProvided"])
+	assert.Equal(t, float64(0), p["actualImageCount"])
+	assert.NotContains(t, p, "revisedPromptProvided")
+}
+
 func TestSpeechRecord_IsBilledPerCharacterAtTopLevel(t *testing.T) {
 	for _, provider := range audioProviders() {
 		t.Run(provider.name, func(t *testing.T) {
-			p := recordProviderCall(t, provider, speechResponder(), speak("héllo there"))
+			p := recordProviderCall(t, provider, speechResponder(), speak(context.Background(), "héllo there", ""))
 
 			assert.Equal(t, catalogProviders[provider.name], p["provider"])
 			assert.Equal(t, "tts", p["operationSubtype"])
@@ -113,7 +167,46 @@ func TestSpeechRecord_IsBilledPerCharacterAtTopLevel(t *testing.T) {
 			assert.Equal(t, float64(11), p["characterCount"])
 			assert.Equal(t, "alloy", p["voice"])
 			assert.Equal(t, float64(1), p["speed"])
+			assert.Equal(t, "mp3", p["audioFormat"])
+			assert.NotContains(t, p, "isRealtime")
+			assert.NotContains(t, p, "outputAudioTokenCount")
 			assert.NotContains(t, p, "attributes")
+		})
+	}
+}
+
+func TestSpeechRecord_CarriesTheRequestedAudioFormat(t *testing.T) {
+	for _, provider := range audioProviders() {
+		t.Run(provider.name, func(t *testing.T) {
+			p := recordProviderCall(t, provider, speechResponder(), speak(context.Background(), "hi", openaisdk.AudioSpeechNewParamsResponseFormatWAV))
+
+			assert.Equal(t, "wav", p["audioFormat"])
+		})
+	}
+}
+
+func TestSpeechRecord_TakesAudioFieldsFromUsageMetadata(t *testing.T) {
+	ctx := core.WithUsageMetadata(context.Background(), map[string]interface{}{
+		"outputAudioTokenCount": 120, "audioFormat": "opus", "isRealtime": true,
+	})
+	for _, provider := range audioProviders() {
+		t.Run(provider.name, func(t *testing.T) {
+			p := recordProviderCall(t, provider, speechResponder(), speak(ctx, "hi", ""))
+
+			assert.Equal(t, float64(120), p["outputAudioTokenCount"])
+			assert.Equal(t, "opus", p["audioFormat"])
+			assert.Equal(t, true, p["isRealtime"])
+		})
+	}
+}
+
+func TestSpeechRecord_KeepsTheRequestedAudioFormatWhenTheMetadataOneIsBlank(t *testing.T) {
+	ctx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"audioFormat": "  "})
+	for _, provider := range audioProviders() {
+		t.Run(provider.name, func(t *testing.T) {
+			p := recordProviderCall(t, provider, speechResponder(), speak(ctx, "hi", openaisdk.AudioSpeechNewParamsResponseFormatWAV))
+
+			assert.Equal(t, "wav", p["audioFormat"])
 		})
 	}
 }
@@ -139,7 +232,7 @@ func TestFailedMediaRecords_UseCatalogProvider(t *testing.T) {
 	})
 	calls := map[string]func(r *ReveniumOpenAI) error{
 		"image":  generateImage(openaisdk.ImageGenerateParams{Prompt: "a cat", Model: openaisdk.ImageModelDallE3}),
-		"speech": speak("hi"),
+		"speech": speak(context.Background(), "hi", ""),
 	}
 	for _, provider := range audioProviders() {
 		for name, call := range calls {

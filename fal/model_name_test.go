@@ -39,6 +39,12 @@ func (l *warningRecorder) modelNameWarnings() []string {
 	return matched
 }
 
+func (l *warningRecorder) joined() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.warnings, "\n")
+}
+
 func recordWarnings(t *testing.T) *warningRecorder {
 	t.Helper()
 	original := core.GetLogger()

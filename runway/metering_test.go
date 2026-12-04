@@ -114,5 +114,7 @@ func TestUsageMetadataToMap_PopulatesAllFields(t *testing.T) {
 	assert.Equal(t, float64(2), out["retryNumber"])
 	assert.Equal(t, 0.95, out["responseQualityScore"])
 	assert.Equal(t, "vid-1", out["videoJobId"])
+	assert.NotContains(t, out, "taskId")
+	assert.NotContains(t, out, "audioJobId")
 	assert.Equal(t, "customVal", out["customKey"])
 }

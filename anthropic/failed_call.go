@@ -34,15 +34,15 @@ func callFailure(err error) metering.CallFailure {
 	return metering.FailureOf(err)
 }
 
-func buildFailedTurnPayload(turn turnUsage, timing turnTiming, provider string, hasVision bool, md map[string]interface{}, err error) *metering.MeteringPayload {
-	payload := turnRecord(turn, timing, provider, hasVision)
+func buildFailedTurnPayload(turn turnUsage, timing turnTiming, provider string, md map[string]interface{}, err error) *metering.MeteringPayload {
+	payload := turnRecord(turn, timing, provider)
 	metering.ApplyFailedCall(payload, callFailure(err), md)
 	return payload
 }
 
-func sendFailedCall(mc *metering.MeteringClient, model, provider string, start time.Time, hasVision bool, md map[string]interface{}, err error) {
+func sendFailedCall(mc *metering.MeteringClient, model, provider string, start time.Time, md map[string]interface{}, err error) {
 	timing := turnTiming{start: start, duration: time.Since(start)}
-	mc.Send(buildFailedTurnPayload(turnUsage{model: model}, timing, provider, hasVision, md, err))
+	mc.Send(buildFailedTurnPayload(turnUsage{model: model}, timing, provider, md, err))
 }
 
 // requestSeen tells whether a tool runner turn sent a model request, so a

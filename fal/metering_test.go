@@ -82,7 +82,6 @@ func TestBuildPayloadFromResult_OperationSubtype(t *testing.T) {
 			payload := buildPayloadFromResult(tt.endpoint, tt.op, tt.result, nil, tt.metadata, time.Second, time.Now(), false, "")
 			require.NotNil(t, payload)
 			assert.Equal(t, tt.want, payload.OperationSubtype)
-			assert.NotContains(t, payload.Attributes, "operationSubtype")
 		})
 	}
 }

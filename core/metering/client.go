@@ -143,6 +143,7 @@ func (c *MeteringClient) prepareRecord(payload *MeteringPayload) {
 	fillUnsetFields(payload, c.defaults)
 	payload.ErrorReason = truncateErrorReason(payload.ErrorReason)
 	dropUnsendableRetryNumber(payload)
+	fillImageRecordDefaults(payload)
 	payload.Subscriber = subscriberWithCredentialAlias(payload.Subscriber, payload.CredentialAlias)
 }
 
