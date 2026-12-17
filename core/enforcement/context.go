@@ -79,6 +79,12 @@ func (ec EvalContext) ServedModelMayBeDated() EvalContext {
 	return ec
 }
 
+// JobTypeKnownOnlyAfterAnswer marks a call whose job type, if still blank
+// here, is not yet confirmed absent: the LiteLLM proxy may only reveal it in
+// the answer, after this pre-call check already ran. A JOB_TYPE filter is
+// then left to the platform instead of treated as a confirmed "no job type",
+// so it never matches on a blank value and never exempts the call through an
+// IS_NOT filter either; an unmarked call treats a blank job type as final.
 func (ec EvalContext) JobTypeKnownOnlyAfterAnswer() EvalContext {
 	ec.jobTypeFromAnswer = true
 	return ec

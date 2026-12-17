@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-17
+
+### Fixed
+
+- **Jobs**: `JobOutcomeMetricValue.Holds` panicked when the sent `Value` was `NaN` or infinite, because it compared
+  the value as a decimal without checking it was finite first. A non-finite sent value now reports `false` instead
+  of panicking
+- **Jobs**: `JobOutcomeMetricValue.Holds` reported a sent zero-valued metric as stored when Revenium's row carried a
+  missing or `null` value, because the missing exact decimal fell back to the row's decoded `Value`, which a
+  missing or `null` JSON value also leaves at zero. A row decoded from JSON with a missing or `null` value now
+  never holds anything, so a caller recovering a failed `AppendOutcomeMetrics` cannot mistake unreadable data for
+  proof that a zero was stored; a row with an explicit `0` still holds a sent zero exactly as before. A
+  `JobOutcomeMetricValue` built directly in Go rather than decoded from JSON, such as one rebuilt from a cache,
+  keeps trusting its exported `Value`, including a real `0`
+- **Jobs**: `GetJobTransactions` treated a continuation page Revenium answered with an empty or `null` body, or a
+  JSON object with no `transactions` field at all such as `{}`, as the last page, returning the transactions read
+  so far as a complete result, although 1.3.0 already promises an error instead of a partial result for a page
+  that fails or arrives cut off. Such a page now returns a `MeteringError` naming the job instead of a partial
+  result; a cut-off body still returns a `NetworkError`, unchanged, and a page with an explicit empty
+  `transactions` array, or one with transactions but no `hasMore`, still succeeds. `GetJobTransactionsPage`
+  reports the same `MeteringError` reading that page directly
+- **Jobs**: `JobOutcomeMetricValue` gained a `MarshalJSON`, so a row decoded from JSON with a missing or `null`
+  value now re-encodes `value` as `null` instead of `0`, preserving the fix above through a cache round trip; a
+  row decoded with a real value now re-encodes `value` as the exact decimal text Revenium sent instead of the
+  rounded `float64`. A row built directly in Go, never decoded from JSON, still encodes its exported `Value`
+
 ## [1.3.0] - 2026-12-17
 
 ### Added
@@ -1093,6 +1119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-module layout** so consumers pull only the providers they need
 - **CI/CD pipeline** with GitHub Actions for automated testing across all modules
 
+[1.3.1]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.1
 [1.3.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.2.0
 [1.1.9]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.9

@@ -164,6 +164,9 @@ func (r *Rule) isDepartmentRule() bool {
 	return r.DepartmentID != nil || r.groupedBy(DimensionDepartment, DimensionOrgUnit)
 }
 
+// TOOL_COST is priced in dollars like TOTAL_COST (isMoneyMetric), but no
+// per-subscriber TOOL_COST cap has been observed with a GroupBreakdown, so
+// it is excluded here pending confirmation one way or the other.
 func (r *Rule) expectsGroupBreakdown() bool {
 	switch normalizedMetric(r.MetricType) {
 	case "", metricTotalCost:

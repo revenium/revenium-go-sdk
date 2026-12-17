@@ -33,9 +33,12 @@ type ErrCostLimitExceeded struct {
 	Action Action
 	// Context carries the request identifiers the rule was evaluated against —
 	// every EvalContext dimension (subscriber, product, model, provider, agent,
-	// organization, task type, credential). Surfaced so callers can log or
-	// surface which call was rejected.
-	Context    EvalContext
+	// organization, task type, job type, credential). Surfaced so callers can
+	// log or surface which call was rejected.
+	Context EvalContext
+	// MetricType is what the rule measures (TOTAL_COST, TOKEN_COUNT, ...), as
+	// Error and isMoneyMetric read it. Empty means a cost rule, the same as
+	// TOTAL_COST.
 	MetricType string
 }
 
@@ -71,6 +74,10 @@ var metricUnits = map[string]string{
 	"TOOL_CALL_COUNT":    "tool calls",
 }
 
+// isMoneyMetric reports whether a rule's values are dollars. TOOL_COST is
+// dollars, although expectsGroupBreakdown deliberately leaves it out (see
+// there): that function is about whether a per-subscriber breakdown is
+// guaranteed, not about units.
 func isMoneyMetric(metricType string) bool {
 	switch normalizedMetric(metricType) {
 	case "", metricTotalCost, metricToolCost:

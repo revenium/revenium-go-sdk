@@ -315,7 +315,32 @@ func (c *JobClient) GetJobTransactionsPage(jobID string, params *JobTransactions
 	path := fmt.Sprintf("%s/%s/transactions", jobsBasePath, url.PathEscape(jobID))
 	var result JobTimelineResource
 	err := c.doReadSafeToRepeat(func() error {
-		return c.doRequest(http.MethodGet, path, query, &result)
+		var raw json.RawMessage
+		if err := c.doRequest(http.MethodGet, path, query, &raw); err != nil {
+			return err
+		}
+		if isAbsentJSON(raw) {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
+		}
+		var shape struct {
+			Transactions *[]JobTimelineEvent `json:"transactions"`
+		}
+		if err := json.Unmarshal(raw, &shape); err != nil {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: failed to parse page", jobID), err)
+		}
+		if shape.Transactions == nil {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
+		}
+		// A page decoded into result directly would let a type error on a
+		// later field leave the fields json.Unmarshal already set behind,
+		// and a retry that omits one of those fields would then keep the
+		// stale value from the failed attempt instead of its own zero value.
+		var page JobTimelineResource
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: failed to parse page", jobID), err)
+		}
+		result = page
+		return nil
 	})
 	if err != nil {
 		return nil, err

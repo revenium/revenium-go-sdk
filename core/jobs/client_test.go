@@ -423,6 +423,8 @@ func TestGetJobTransactionsReturnsNothingWhenALaterPageFails(t *testing.T) {
 	}{
 		{name: "the platform refuses the cursor", failure: answer(http.StatusBadRequest, `{"error":"invalid cursor"}`), requests: 2},
 		{name: "the page body is cut off", failure: cutOffBody, requests: 4},
+		{name: "the page body is empty", failure: answer(http.StatusOK, ""), requests: 4},
+		{name: "the page body is null", failure: answer(http.StatusOK, "null"), requests: 4},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -439,19 +441,30 @@ func TestGetJobTransactionsReturnsNothingWhenALaterPageFails(t *testing.T) {
 	}
 }
 
-func TestGetJobTransactionsResumesAtTheSameCursorAfterATransientFailure(t *testing.T) {
-	script, client := newScriptedServer(t,
-		answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`),
-		answer(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
-		answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-2"}],"hasMore":false,"cursor":null}`))
+func TestGetJobTransactionsResumesAtTheSameCursorAfterARecoverableFailure(t *testing.T) {
+	cases := []struct {
+		name    string
+		failure func(w http.ResponseWriter)
+	}{
+		{name: "a transient 503", failure: answer(http.StatusServiceUnavailable, `{"error":"unavailable"}`)},
+		{name: "a malformed page", failure: answer(http.StatusOK, `{"transactions":"bad"}`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := newScriptedServer(t,
+				answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`),
+				tc.failure,
+				answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-2"}],"hasMore":false,"cursor":null}`))
 
-	result, err := client.GetJobTransactions("job-1")
+			result, err := client.GetJobTransactions("job-1")
 
-	require.NoError(t, err)
-	require.Len(t, result.Transactions, 2)
-	assert.Equal(t, "txn-1", result.Transactions[0].TransactionID)
-	assert.Equal(t, "txn-2", result.Transactions[1].TransactionID)
-	assert.Equal(t, [][]string{nil, {"p2"}, {"p2"}}, sentCursors(t, script))
+			require.NoError(t, err)
+			require.Len(t, result.Transactions, 2)
+			assert.Equal(t, "txn-1", result.Transactions[0].TransactionID)
+			assert.Equal(t, "txn-2", result.Transactions[1].TransactionID)
+			assert.Equal(t, [][]string{nil, {"p2"}, {"p2"}}, sentCursors(t, script))
+		})
+	}
 }
 
 func TestGetJobTransactionsPageSendsCursorAndSize(t *testing.T) {
@@ -484,6 +497,42 @@ func TestGetJobTransactionsPageSendsCursorAndSize(t *testing.T) {
 			require.NotNil(t, page.Cursor)
 			assert.Equal(t, "c2", *page.Cursor)
 			require.Len(t, page.Transactions, 1)
+		})
+	}
+}
+
+func TestGetJobTransactionsPageDiscardsAFailedAttemptsFields(t *testing.T) {
+	_, client := newScriptedServer(t,
+		answer(http.StatusOK, `{"transactions":[],"totalCount":99,"hasMore":"bad"}`),
+		answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-1"}],"hasMore":false,"cursor":null}`))
+
+	page, err := client.GetJobTransactionsPage("job-1", nil)
+
+	require.NoError(t, err)
+	require.Len(t, page.Transactions, 1)
+	assert.Equal(t, "txn-1", page.Transactions[0].TransactionID)
+	assert.Equal(t, 0, page.TotalCount, "a field the failed attempt set must not survive into the retry's result")
+}
+
+func TestGetJobTransactionsPageRejectsAnEmptyOrNullBody(t *testing.T) {
+	cases := []struct {
+		name string
+		page string
+	}{
+		{name: "empty body", page: ""},
+		{name: "null body", page: "null"},
+		{name: "empty object, no transactions field", page: "{}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, client := serveTransactionPages(t, tc.page)
+
+			page, err := client.GetJobTransactionsPage("job-1", nil)
+
+			require.Error(t, err)
+			assert.True(t, core.IsMeteringError(err))
+			assert.Contains(t, err.Error(), "job-1")
+			assert.Nil(t, page)
 		})
 	}
 }

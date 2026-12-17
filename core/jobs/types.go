@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -106,7 +107,10 @@ type OutcomeMetric struct {
 // JobOutcomeMetricValue is one metric value recorded for a job. Active is
 // false when a later value for the same key replaced it. Value is a float64
 // like OutcomeMetric.Value, so a stored value with more than about 15
-// significant digits reads back rounded; Holds compares the exact decimal.
+// significant digits reads back rounded; Holds and MarshalJSON compare and
+// write the exact decimal Revenium sent instead once this value has been
+// decoded from JSON, so editing Value after decoding does not change what
+// either one reports.
 type JobOutcomeMetricValue struct {
 	Key        string           `json:"key"`
 	Value      float64          `json:"value"`
@@ -118,6 +122,11 @@ type JobOutcomeMetricValue struct {
 	Active     bool             `json:"active"`
 
 	exactValue json.Number
+	// decodedFromJSON is set by UnmarshalJSON so Holds can tell a row whose
+	// JSON carried no value apart from one built directly in Go with a real
+	// Value (from a cache, a test, or another decoder): only the former
+	// cannot be told apart from an explicit zero and must never hold.
+	decodedFromJSON bool
 }
 
 // UnmarshalJSON also keeps Value's exact decimal text, which a float64
@@ -134,16 +143,47 @@ func (v *JobOutcomeMetricValue) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	v.exactValue = exact.Value
+	v.decodedFromJSON = true
 	return nil
+}
+
+// MarshalJSON writes back a missing or null value as null, so a row cached
+// to JSON and decoded again keeps failing Holds instead of reading back as
+// a confirmed zero. An explicit zero, and a Value set directly in Go, are
+// written as the number they are.
+func (v JobOutcomeMetricValue) MarshalJSON() ([]byte, error) {
+	type plainJobOutcomeMetricValue JobOutcomeMetricValue
+	aux := struct {
+		plainJobOutcomeMetricValue
+		Value *json.Number `json:"value"`
+	}{plainJobOutcomeMetricValue: plainJobOutcomeMetricValue(v)}
+	switch {
+	case v.decodedFromJSON && v.exactValue == "":
+		aux.Value = nil
+	case v.exactValue != "":
+		exact := v.exactValue
+		aux.Value = &exact
+	default:
+		exact := json.Number(strconv.FormatFloat(v.Value, 'f', -1, 64))
+		aux.Value = &exact
+	}
+	return json.Marshal(aux)
 }
 
 // Holds reports whether this recorded value is the metric that was sent: the
 // same Key and Reason, and the Value as Revenium stores it, rounded to 10
-// decimal places half away from zero.
+// decimal places half away from zero. A value decoded from JSON that arrived
+// missing or null never holds anything, since Value alone cannot tell that
+// apart from an explicit zero; a value built directly in Go, with no JSON
+// decoding involved, is trusted on its exported Value.
 func (v JobOutcomeMetricValue) Holds(sent OutcomeMetric) bool {
+	stored := exactDecimal(v.exactValue, &v.Value)
+	if v.decodedFromJSON {
+		stored = exactDecimal(v.exactValue, nil)
+	}
 	return v.Key == sent.Key &&
 		sameMetricReason(sent.Reason, v.Reason) &&
-		sameOutcomeValue(&sent.Value, exactDecimal(v.exactValue, &v.Value))
+		sameOutcomeValue(&sent.Value, stored)
 }
 
 // JobOutcomeAmendmentEntry is one row of a job's outcome history: the

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -101,6 +102,9 @@ func exactDecimal(exact json.Number, decoded *float64) *big.Rat {
 func sameOutcomeValue(sent *float64, stored *big.Rat) bool {
 	if sent == nil || stored == nil {
 		return sent == nil && stored == nil
+	}
+	if math.IsNaN(*sent) || math.IsInf(*sent, 0) {
+		return false
 	}
 	return storedFormOf(*sent).Cmp(stored) == 0
 }

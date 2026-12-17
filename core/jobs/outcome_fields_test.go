@@ -3,6 +3,7 @@ package jobs
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -569,6 +570,12 @@ func TestJobOutcomeMetricValue_HoldsTheMetricAsReveniumStoresIt(t *testing.T) {
 		{"replacement with its reason", OutcomeMetric{Key: "quality_rate", Value: 0.8, Reason: "attested recount"}, `{"key":"quality_rate","value":0.8,"reason":"attested recount"}`, true},
 		{"earlier row with the same value but not the replacement's reason", OutcomeMetric{Key: "quality_rate", Value: 0.8, Reason: "attested recount"}, `{"key":"quality_rate","value":0.8}`, false},
 		{"reason stored but not sent", OutcomeMetric{Key: "quality_rate", Value: 0.8}, `{"key":"quality_rate","value":0.8,"reason":"recount"}`, false},
+		{"missing value never holds, even against a sent zero", OutcomeMetric{Key: "quality_rate", Value: 0}, `{"key":"quality_rate"}`, false},
+		{"null value never holds, even against a sent zero", OutcomeMetric{Key: "quality_rate", Value: 0}, `{"key":"quality_rate","value":null}`, false},
+		{"explicit zero still holds", OutcomeMetric{Key: "quality_rate", Value: 0}, `{"key":"quality_rate","value":0}`, true},
+		{"sent NaN never holds and does not panic", OutcomeMetric{Key: "quality_rate", Value: math.NaN()}, `{"key":"quality_rate","value":0.8}`, false},
+		{"sent +Inf never holds and does not panic", OutcomeMetric{Key: "quality_rate", Value: math.Inf(1)}, `{"key":"quality_rate","value":0.8}`, false},
+		{"sent -Inf never holds and does not panic", OutcomeMetric{Key: "quality_rate", Value: math.Inf(-1)}, `{"key":"quality_rate","value":0.8}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -576,6 +583,42 @@ func TestJobOutcomeMetricValue_HoldsTheMetricAsReveniumStoresIt(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.stored), &recorded))
 
 			assert.Equal(t, tc.holds, recorded.Holds(tc.sent))
+		})
+	}
+}
+
+func TestJobOutcomeMetricValue_HoldsTrustsAValueBuiltDirectlyInGo(t *testing.T) {
+	recorded := JobOutcomeMetricValue{Key: "quality_rate", Value: 0.8}
+
+	assert.True(t, recorded.Holds(OutcomeMetric{Key: "quality_rate", Value: 0.8}),
+		"a row never decoded from JSON, such as one rebuilt from a cache, is trusted on its exported Value")
+	assert.False(t, recorded.Holds(OutcomeMetric{Key: "quality_rate", Value: 0.81}))
+}
+
+func TestJobOutcomeMetricValue_MarshalJSONSurvivesACacheRoundTrip(t *testing.T) {
+	cases := []struct {
+		name   string
+		stored string
+		sent   OutcomeMetric
+		holds  bool
+	}{
+		{"missing value stays unverifiable", `{"key":"quality_rate"}`, OutcomeMetric{Key: "quality_rate", Value: 0}, false},
+		{"null value stays unverifiable", `{"key":"quality_rate","value":null}`, OutcomeMetric{Key: "quality_rate", Value: 0}, false},
+		{"explicit zero survives", `{"key":"quality_rate","value":0}`, OutcomeMetric{Key: "quality_rate", Value: 0}, true},
+		{"a real value survives", `{"key":"quality_rate","value":0.8}`, OutcomeMetric{Key: "quality_rate", Value: 0.8}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var original JobOutcomeMetricValue
+			require.NoError(t, json.Unmarshal([]byte(tc.stored), &original))
+
+			cached, err := json.Marshal(original)
+			require.NoError(t, err)
+
+			var restored JobOutcomeMetricValue
+			require.NoError(t, json.Unmarshal(cached, &restored))
+
+			assert.Equal(t, tc.holds, restored.Holds(tc.sent))
 		})
 	}
 }
