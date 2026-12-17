@@ -92,7 +92,7 @@ func (r *ReveniumLiteLLM) checkCostControlsForModels(ctx context.Context, models
 		metadata = MergeMetadata(metadata, map[string]interface{}{"subscriber": subscriber})
 	}
 	for _, model := range models {
-		evalCtx := enforcement.NewEvalContextFromMetadata(ctx, metadata, ExtractModelName(model), ExtractProvider(model))
+		evalCtx := enforcement.NewEvalContextFromMetadata(ctx, metadata, ExtractModelName(model), ExtractProvider(model)).JobTypeKnownOnlyAfterAnswer()
 		if recordsServedName && servesDatedSnapshots(model) {
 			evalCtx = evalCtx.ServedModelMayBeDated()
 		}

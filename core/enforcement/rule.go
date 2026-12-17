@@ -29,6 +29,7 @@ const (
 	DimensionCredential   Dimension = "CREDENTIAL"
 	DimensionAgent        Dimension = "AGENT"
 	DimensionTaskType     Dimension = "TASK_TYPE"
+	DimensionJobType      Dimension = "JOB_TYPE"
 	DimensionDepartment   Dimension = "DEPARTMENT"
 	DimensionOrgUnit      Dimension = "ORG_UNIT"
 )
@@ -46,7 +47,14 @@ const (
 	OperatorEndsWith   Operator = "ENDS_WITH"
 )
 
-const metricTotalCost = "TOTAL_COST"
+const (
+	metricTotalCost = "TOTAL_COST"
+	metricToolCost  = "TOOL_COST"
+)
+
+func normalizedMetric(metricType string) string {
+	return strings.ToUpper(strings.TrimSpace(metricType))
+}
 
 // Filter is one entry of the rule's `filters[]` array. Multiple filters
 // on a single rule compose with AND. Value carries the operand of the
@@ -156,8 +164,12 @@ func (r *Rule) isDepartmentRule() bool {
 	return r.DepartmentID != nil || r.groupedBy(DimensionDepartment, DimensionOrgUnit)
 }
 
-func (r *Rule) measuresCost() bool {
-	return r.MetricType == "" || strings.EqualFold(r.MetricType, metricTotalCost)
+func (r *Rule) expectsGroupBreakdown() bool {
+	switch normalizedMetric(r.MetricType) {
+	case "", metricTotalCost:
+		return true
+	}
+	return false
 }
 
 func (r *Rule) normalizedAction() Action {

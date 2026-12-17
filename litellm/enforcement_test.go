@@ -217,3 +217,58 @@ func TestChatCompletions_ModelCapMatchesExtractedModelName(t *testing.T) {
 	require.True(t, errors.As(err, &ece), "prefixed model should match the extracted-name rule, got %v", err)
 	assert.Equal(t, int32(0), provider.hits.Load())
 }
+
+func TestChatCompletions_JobTypeCapWaitsForTheProxyWhenTheCallerNamesNone(t *testing.T) {
+	enforcement.Stop()
+	t.Cleanup(enforcement.Stop)
+	provider := newProviderStub(t)
+	rules := testutil.NewMockRulesServer()
+	t.Cleanup(rules.Close)
+	metering := testutil.NewMockMeteringServer()
+	t.Cleanup(metering.Close)
+	rules.SetPayload(enforcementTestTeam, breachedPerPersonRule(`{"dimension": "JOB_TYPE", "operator": "IS_NOT", "value": "nightly-report"}`))
+
+	client := newEnforcedLiteLLM(t, provider.server.URL, rules.URL(), metering.URL(), enforcementTestTeam)
+	completions := client.Chat().Completions()
+
+	chatJob := core.WithUsageMetadata(asSubscriber("alice@example.com"), map[string]interface{}{"agenticJobType": "chat"})
+	_, err := completions.New(chatJob, chatRequest("openai/gpt-4.1-nano"))
+	var ece *enforcement.ErrCostLimitExceeded
+	require.True(t, errors.As(err, &ece), "a call naming its own job type should be judged before the proxy, got %v", err)
+	assert.Equal(t, int32(0), provider.hits.Load())
+
+	_, err = completions.New(asSubscriber("alice@example.com"), chatRequest("openai/gpt-4.1-nano"))
+	assert.NoError(t, err)
+	assert.Equal(t, int32(1), provider.hits.Load(), "a call whose job type only the proxy knows did not reach the proxy")
+}
+
+func TestJobTypeCap_IgnoresTheEnvironmentJobTypeOnCallsThatNameNone(t *testing.T) {
+	enforcement.Stop()
+	t.Cleanup(enforcement.Stop)
+	t.Setenv(core.EnvAgenticJobType, "nightly-report")
+	chatProvider := newProviderStub(t)
+	embeddingsProvider := newEmbeddingsStub(t)
+	rules := testutil.NewMockRulesServer()
+	t.Cleanup(rules.Close)
+	metering := testutil.NewMockMeteringServer()
+	t.Cleanup(metering.Close)
+	rules.SetPayload(enforcementTestTeam, breachedPerPersonRule(`{"dimension": "JOB_TYPE", "operator": "IS", "value": "nightly-report"}`))
+
+	completions := newEnforcedLiteLLM(t, chatProvider.server.URL, rules.URL(), metering.URL(), enforcementTestTeam).Chat().Completions()
+	embeddings := newEnforcedLiteLLM(t, embeddingsProvider.server.URL, rules.URL(), metering.URL(), enforcementTestTeam).Embeddings()
+	embeddingRequest := EmbeddingRequest{Model: "openai/text-embedding-3-small", Input: "hi"}
+	nightlyJob := core.WithUsageMetadata(asSubscriber("alice@example.com"), map[string]interface{}{"agenticJobType": "nightly-report"})
+	var ece *enforcement.ErrCostLimitExceeded
+
+	_, err := completions.New(nightlyJob, chatRequest("openai/gpt-4.1-nano"))
+	require.True(t, errors.As(err, &ece), "a chat call naming the capped job type should be refused, got %v", err)
+	_, err = embeddings.New(nightlyJob, embeddingRequest)
+	require.True(t, errors.As(err, &ece), "an embedding naming the capped job type should be refused, got %v", err)
+
+	_, err = completions.New(asSubscriber("alice@example.com"), chatRequest("openai/gpt-4.1-nano"))
+	assert.NoError(t, err)
+	_, err = embeddings.New(asSubscriber("alice@example.com"), embeddingRequest)
+	assert.NoError(t, err)
+	assert.Equal(t, int32(1), chatProvider.hits.Load(), "a chat call naming no job type did not reach the proxy")
+	assert.Equal(t, int32(1), embeddingsProvider.hits.Load(), "an embedding naming no job type did not reach the proxy")
+}

@@ -103,9 +103,52 @@ type OutcomeMetric struct {
 	RecordedAt *time.Time       `json:"recordedAt,omitempty"`
 }
 
+// JobOutcomeMetricValue is one metric value recorded for a job. Active is
+// false when a later value for the same key replaced it. Value is a float64
+// like OutcomeMetric.Value, so a stored value with more than about 15
+// significant digits reads back rounded; Holds compares the exact decimal.
+type JobOutcomeMetricValue struct {
+	Key        string           `json:"key"`
+	Value      float64          `json:"value"`
+	Provenance MetricProvenance `json:"provenance"`
+	RecordedBy string           `json:"recordedBy"`
+	Source     string           `json:"source"`
+	Reason     *string          `json:"reason,omitempty"`
+	RecordedAt time.Time        `json:"recordedAt"`
+	Active     bool             `json:"active"`
+
+	exactValue json.Number
+}
+
+// UnmarshalJSON also keeps Value's exact decimal text, which a float64
+// cannot always hold at the 10 places Revenium stores.
+func (v *JobOutcomeMetricValue) UnmarshalJSON(data []byte) error {
+	type plainJobOutcomeMetricValue JobOutcomeMetricValue
+	var exact struct {
+		Value json.Number `json:"value"`
+	}
+	if err := json.Unmarshal(data, (*plainJobOutcomeMetricValue)(v)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &exact); err != nil {
+		return err
+	}
+	v.exactValue = exact.Value
+	return nil
+}
+
+// Holds reports whether this recorded value is the metric that was sent: the
+// same Key and Reason, and the Value as Revenium stores it, rounded to 10
+// decimal places half away from zero.
+func (v JobOutcomeMetricValue) Holds(sent OutcomeMetric) bool {
+	return v.Key == sent.Key &&
+		sameMetricReason(sent.Reason, v.Reason) &&
+		sameOutcomeValue(&sent.Value, exactDecimal(v.exactValue, &v.Value))
+}
+
 // JobOutcomeAmendmentEntry is one row of a job's outcome history: the
 // initial report, then one row per amendment. Revenium does not return
-// per-job metrics here or on JobResource.
+// per-job metrics here or on JobResource; read them with ListOutcomeMetrics.
 type JobOutcomeAmendmentEntry struct {
 	AmendmentSequence int             `json:"sequence"`
 	ExecutionStatus   ExecutionStatus `json:"executionStatus"`
@@ -218,7 +261,11 @@ type JobTimelineEvent struct {
 
 type JobTimelineResource struct {
 	Transactions []JobTimelineEvent `json:"transactions"`
-	TotalCount   int                `json:"totalCount"`
+	HasMore      bool               `json:"hasMore"`
+	Cursor       *string            `json:"cursor"`
+	// Deprecated: the API no longer sends the total. Use
+	// JobROIResource.TransactionCount, returned by GetJobROI.
+	TotalCount int `json:"totalCount"`
 }
 
 type ConversionFunnelResource struct {
@@ -250,6 +297,16 @@ type ListJobsParams struct {
 	Page            *int            `json:"page,omitempty"`
 	Size            *int            `json:"size,omitempty"`
 	Sort            string          `json:"sort,omitempty"`
+}
+
+type JobTransactionsParams struct {
+	Cursor string `json:"cursor,omitempty"`
+	Size   *int   `json:"size,omitempty"`
+}
+
+type ListOutcomeMetricsParams struct {
+	Page *int `json:"page,omitempty"`
+	Size *int `json:"size,omitempty"`
 }
 
 type ConversionFunnelParams struct {

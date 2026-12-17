@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/revenium/revenium-go-sdk/core"
+	"github.com/revenium/revenium-go-sdk/core/jobs"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -64,8 +65,20 @@ func TestNewEvalContext(t *testing.T) {
 			name: "request dimensions come from the usage metadata",
 			ctx: withMetadata(map[string]interface{}{
 				"productName": "assistant", "organizationName": "acme", "agent": "batch-bot", "taskType": "summarize",
+				"agenticJobType": "nightly-report",
 			}),
-			want: EvalContext{ProductName: "assistant", Organization: "acme", Agent: "batch-bot", TaskType: "summarize"},
+			want: EvalContext{ProductName: "assistant", Organization: "acme", Agent: "batch-bot", TaskType: "summarize", JobType: "nightly-report"},
+		},
+		{
+			name: "job type comes from the job context",
+			ctx:  jobs.SetJobContext(context.Background(), &jobs.JobContextData{AgenticJobType: "nightly-report"}),
+			want: EvalContext{JobType: "nightly-report"},
+		},
+		{
+			name: "call metadata wins over the job context",
+			ctx: jobs.SetJobContext(withMetadata(map[string]interface{}{"agenticJobType": "chat"}),
+				&jobs.JobContextData{AgenticJobType: "nightly-report"}),
+			want: EvalContext{JobType: "chat"},
 		},
 		{
 			name: "product and organization ids stand in for missing names, as on the usage record",

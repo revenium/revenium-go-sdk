@@ -72,10 +72,21 @@ func sameOutcomeReason(sent string, stored *string) bool {
 	return stored != nil && *stored == sent
 }
 
+func sameMetricReason(sent string, stored *string) bool {
+	if stored == nil {
+		return sent == ""
+	}
+	return *stored == sent
+}
+
 func storedOutcomeValue(job *JobResource) *big.Rat {
-	text := string(job.exactOutcomeValue)
-	if text == "" && job.OutcomeValue != nil {
-		text = strconv.FormatFloat(*job.OutcomeValue, 'f', -1, 64)
+	return exactDecimal(job.exactOutcomeValue, job.OutcomeValue)
+}
+
+func exactDecimal(exact json.Number, decoded *float64) *big.Rat {
+	text := string(exact)
+	if text == "" && decoded != nil {
+		text = strconv.FormatFloat(*decoded, 'f', -1, 64)
 	}
 	if text == "" {
 		return nil

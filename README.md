@@ -864,7 +864,7 @@ A job has one outcome: a second report returns `OutcomeAlreadyReportedError`. A 
 - `Metadata` matches when it is the same JSON, in any key order, with numbers compared exactly.
 - `ReportedBy`, when you set it, must be the reporter of the only entry in the outcome history.
 
-A report that carried `Metrics` is never confirmed this way, because Revenium does not return per-job metrics. Amendments and `AppendOutcomeMetrics` are not resent after a timeout.
+A report that carried `Metrics` is never confirmed this way, because the job read used for that check does not carry the metrics. Amendments and `AppendOutcomeMetrics` are not resent after a timeout.
 
 ### Failure Reasons and Per-Job Metrics
 
@@ -881,12 +881,31 @@ _, err := client.ReportJobOutcome("loan-77", &jobs.JobOutcome{
 })
 ```
 
-Add a metric that arrives after the outcome with `AppendOutcomeMetrics`. A value for a key the job already has replaces it and needs a `Reason`. It is retried only on a 429; the SDK cannot read per-job metrics back, so if it fails with a 5xx or a lost connection, resend with a `Reason` on every entry: a value that was stored is then replaced, never counted twice:
+Add a metric that arrives after the outcome with `AppendOutcomeMetrics`. A value for a key the job already has replaces it and needs a `Reason`. It is retried only on a 429. If it fails with a 5xx or a lost connection, `ListOutcomeMetrics` shows whether the values were stored: once no other write to the job is running, read every page, and a metric counts as stored when the `Active` row for its key `Holds` it: the same `Reason`, and the `Value` as Revenium stores it, rounded to 10 decimal places. Comparing the `Reason` tells a replacement apart from an earlier row with the same value. Resend only the missing ones; a `Reason` on every entry still makes a resend safe, because a value that was stored is then replaced, never counted twice:
 
 ```go
 err = client.AppendOutcomeMetrics("loan-77", []jobs.OutcomeMetric{
     {Key: "quality_rate", Value: 0.88, Reason: "regraded by reviewer"},
 })
+```
+
+`ListOutcomeMetrics` reads one page of a job's metric values, up to 100 per page, ordered by the time Revenium recorded each value. A value that was later replaced stays listed with `Active` false, so use `Active` to find the current value of a key. Read pages until `Page.TotalPages`:
+
+```go
+for pageNumber := 0; ; pageNumber++ {
+    page, err := client.ListOutcomeMetrics("loan-77", &jobs.ListOutcomeMetricsParams{Page: &pageNumber})
+    if err != nil {
+        return err
+    }
+    for _, metric := range page.Content {
+        if metric.Active {
+            fmt.Println(metric.Key, metric.Value)
+        }
+    }
+    if pageNumber+1 >= page.Page.TotalPages {
+        break
+    }
+}
 ```
 
 ### Amending an Outcome
@@ -1181,10 +1200,10 @@ When the rules cannot be loaded, the SDK logs a warning on every poll that names
 
 Each provider's `Initialize()` / `NewReveniumX()` constructor calls `enforcement.StartFor(cfg.Revenium)`, which returns the engine for that client's rules address, rules key and team and, on first use, boots a background poller on `/profitstream/v2/api/ai/enforcement-rules/{teamId}` every `REVENIUM_CB_POLL_INTERVAL_SECONDS` (30s by default) plus up to 5s jitter. Clients configured with the same rules address, rules key and team share one poll, which stops when the last of them is closed; clients configured for different teams each enforce only their own team's rules, so one process can serve several Revenium teams. Fetched rules are cached in memory; a `204 No Content` response caches an empty ruleset.
 
-Before every provider call, the middleware builds an `EvalContext` with `enforcement.NewEvalContext` (subscriber id and email from `core.WithSubscriber`, or else from the `subscriber` entry of the usage metadata; product, organization, agent and task type from the usage metadata, with the default organization, product and credential alias applied when the call names none, as on its record; model and provider from the request) and checks it against the client's own engine with `Engine.Check`. Each breached rule is decided for the calling person the way the Revenium platform decides it:
+Before every provider call, the middleware builds an `EvalContext` with `enforcement.NewEvalContext` (subscriber id and email from `core.WithSubscriber`, or else from the `subscriber` entry of the usage metadata; product, organization, agent, task type and job type from the usage metadata, with the default organization, product and credential alias, and the job type from `REVENIUM_AGENTIC_JOB_TYPE` except on LiteLLM calls, applied when the call names none, as on its record; model and provider from the request) and checks it against the client's own engine with `Engine.Check`. Each breached rule is decided for the calling person the way the Revenium platform decides it:
 
 - a department budget blocks only the people the platform lists as blocked for it (`departmentBudgetBlocks`), judged on their own balance;
-- every other rule applies only when all of its filters cover the request (`IS`, `IS_NOT`, `IN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH` on model, provider, product, subscriber, agent, organization, task type and credential); a rule with no filters covers every request, so a breached team-wide cap blocks everyone;
+- every other rule applies only when all of its filters cover the request (`IS`, `IS_NOT`, `IN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH` on model, provider, product, subscriber, agent, organization, task type, job type (ignoring letter case) and credential); a rule with no filters covers every request, so a breached team-wide cap blocks everyone;
 - a per-person cap (`groupBy: SUBSCRIBER`) blocks only a caller whose own `groupBreakdown` entry is breached;
 - a subscriber filter compares the email when the call carries one, ignoring letter case, and the subscriber id otherwise;
 - on a call to a model the provider can serve under a dated snapshot (OpenAI chat, responses, text completions and embeddings, Anthropic messages, Grok, and LiteLLM chat routes to OpenAI, Azure, Anthropic, xAI and any route no provider pattern recognises, such as a bare `o3` or an alias the proxy's model list did not resolve), a model filter is judged against the names the platform may meter for the call, as the Python SDK judges it: `MODEL IS gpt-4.1-nano-2025-04-14` also covers a `gpt-4.1-nano` call, which OpenAI serves and the OpenAI record carries under that dated name, and so do a leading `provider/` segment, a Vertex `@` snapshot and a `-latest` tail. `IS_NOT` leaves out only a call that names its own snapshot: `MODEL IS_NOT gpt-4.1-nano` still covers a `gpt-4.1-nano` call, which may be metered under a date the rule does not name, so to exempt such a model from a cap, name its dated form and call that form. Every other call (Azure chat and text completions, recorded under the deployment name, LiteLLM routes to providers known to serve the exact name, LiteLLM embeddings, fal, Runway, Ollama, Groq, Perplexity, Google, Bedrock, OpenAI images and audio) is served and metered under exactly the name it requested, so a model filter compares that name exactly and `MODEL IS_NOT fal_ai/fal-ai/flux/dev` exempts a call to that endpoint;
@@ -1204,8 +1223,11 @@ type ErrCostLimitExceeded struct {
     PeriodType   string       // DAILY / WEEKLY / MONTHLY / QUARTERLY
     Action       Action       // always BLOCK today; retained for future hard-stop actions
     Context      EvalContext  // subscriberId / productName / model / provider at call time
+    MetricType   string       // what the rule measures: TOTAL_COST, TOKEN_COUNT, ...; empty means cost or unknown
 }
 ```
+
+`Error()` states the values in the rule's own unit: `cost limit exceeded: $150.00 of $100.00 MONTHLY reached (rule 42)` for a cost rule, `usage limit exceeded: 90 of 82.5 tokens DAILY reached (rule 83302)` for a token rule. Read `MetricType` before formatting `Threshold` or `CurrentValue` yourself: only cost rules hold dollars. `MetricType` is empty, and the message uses dollars, when a department budget blocks the caller through a rule missing from the rules payload: Revenium does not send that rule's metric, and `Threshold` is 0. Match blocks with `errors.As`, not with the text of the message.
 
 Recover the structured fields with `errors.As`:
 
@@ -1214,8 +1236,7 @@ resp, err := client.Chat().Completions().New(ctx, params)
 if err != nil {
     var ece *enforcement.ErrCostLimitExceeded
     if errors.As(err, &ece) {
-        log.Printf("blocked by rule %s: $%.2f of $%.2f %s limit",
-            ece.RuleID, ece.CurrentValue, ece.Threshold, ece.PeriodType)
+        log.Printf("blocked: %v", ece)
         return // or degrade gracefully
     }
     return // not an enforcement error — handle as usual
@@ -1270,8 +1291,7 @@ func main() {
     var ece *enforcement.ErrCostLimitExceeded
     switch {
     case errors.As(err, &ece):
-        log.Printf("cost limit hit: rule=%s current=$%.2f threshold=$%.2f",
-            ece.RuleID, ece.CurrentValue, ece.Threshold)
+        log.Printf("blocked: %v", ece)
     case err != nil:
         log.Printf("provider error: %v", err)
     }
@@ -1280,7 +1300,7 @@ func main() {
 
 ### Scope safety
 
-A filter the SDK cannot evaluate (an unknown dimension or operator, or a department filter) never matches, so such a rule is left to the platform instead of blocking traffic it may not cover. A per-person cost cap whose payload carries no `groupBreakdown` is left to the platform for the same reason.
+A filter the SDK cannot evaluate (an unknown dimension or operator, or a department filter) never matches, so such a rule is left to the platform instead of blocking traffic it may not cover. A per-person cost cap whose payload carries no `groupBreakdown` is left to the platform for the same reason. A LiteLLM call that names no job type of its own, in its usage metadata or job context, is judged without one, because the proxy may name the job type only in its answer, so `REVENIUM_AGENTIC_JOB_TYPE` does not count for it: a job type filter on any other rule never matches it and leaves the rule to the platform, while a department budget whose cap has a job type row still blocks it, as it did before job types were judged.
 
 ### End-to-end smoke test
 

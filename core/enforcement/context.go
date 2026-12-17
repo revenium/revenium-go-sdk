@@ -20,17 +20,20 @@ type EvalContext struct {
 	Agent           string
 	Organization    string
 	TaskType        string
+	JobType         string
 	Credential      string
 
 	credentialOpaque      bool
 	credentialValueOnly   bool
 	servedModelMayBeDated bool
+	jobTypeFromAnswer     bool
 }
 
 // NewEvalContext reads the request's identifiers from ctx the way they
 // reach the usage record: the subscriber set with core.WithSubscriber, or
 // else the `subscriber` entry of the usage metadata, plus the product,
-// organization, agent and task type from the usage metadata.
+// organization, agent, task type and job type (agenticJobType) from the
+// usage metadata.
 func NewEvalContext(ctx context.Context, model, provider string) EvalContext {
 	return NewEvalContextFromMetadata(ctx, core.GetUsageMetadata(ctx), model, provider)
 }
@@ -49,6 +52,7 @@ func NewEvalContextFromMetadata(ctx context.Context, metadata map[string]interfa
 		Organization: firstString(metadata, "organizationName", "organizationId"),
 		Agent:        firstString(metadata, "agent"),
 		TaskType:     firstString(metadata, "taskType"),
+		JobType:      firstString(metadata, "agenticJobType"),
 		Credential:   firstString(credential, "name", "value"),
 
 		credentialOpaque:    opaque,
@@ -72,6 +76,11 @@ func NewEvalContextFromMetadata(ctx context.Context, metadata map[string]interfa
 // exactly and an IS_NOT filter naming it exempts the call.
 func (ec EvalContext) ServedModelMayBeDated() EvalContext {
 	ec.servedModelMayBeDated = true
+	return ec
+}
+
+func (ec EvalContext) JobTypeKnownOnlyAfterAnswer() EvalContext {
+	ec.jobTypeFromAnswer = true
 	return ec
 }
 
@@ -123,7 +132,7 @@ func (ec EvalContext) groupKeys() []string {
 }
 
 func (ec EvalContext) caseFolded() EvalContext {
-	for _, field := range []*string{&ec.Model, &ec.Provider, &ec.Agent, &ec.TaskType, &ec.ProductName, &ec.Organization, &ec.Credential} {
+	for _, field := range []*string{&ec.Model, &ec.Provider, &ec.Agent, &ec.TaskType, &ec.JobType, &ec.ProductName, &ec.Organization, &ec.Credential} {
 		*field = strings.ToLower(*field)
 	}
 	return ec
@@ -139,6 +148,8 @@ func (ec EvalContext) valueOf(dimension Dimension) (string, bool) {
 		return ec.Agent, true
 	case DimensionTaskType:
 		return ec.TaskType, true
+	case DimensionJobType:
+		return ec.JobType, !(ec.jobTypeFromAnswer && core.IsBlank(ec.JobType))
 	case DimensionOrganization:
 		return ec.Organization, true
 	case DimensionCredential:

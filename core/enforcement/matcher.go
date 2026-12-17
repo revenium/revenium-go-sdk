@@ -47,7 +47,7 @@ func (r *Rule) covers(ec EvalContext) bool {
 // through caseFolded, so a scan over several candidates folds it once.
 func (r *Rule) coversFoldedCallScope(call EvalContext) bool {
 	for _, f := range r.Filters {
-		if f.settledByServer() || !f.evaluable() || (f.Dimension == DimensionCredential && call.credentialValueOnly) {
+		if f.settledByServer() || !f.evaluable(call) || (f.Dimension == DimensionCredential && call.credentialValueOnly) {
 			continue
 		}
 		if !f.caseFolded().matches(call) {
@@ -80,11 +80,14 @@ var supportedOperators = map[Operator]bool{
 	OperatorContains: true, OperatorStartsWith: true, OperatorEndsWith: true,
 }
 
-// evaluable reports whether the SDK can judge the filter at all. A filter
-// on a dimension or with an operator it does not know never matches, even
-// with no value to compare, so such a rule is left to the platform rather
-// than widened to every request.
-func (f Filter) evaluable() bool {
+// evaluable reports whether the SDK can judge the filter on this call. A
+// filter on a dimension or with an operator it does not know, or on a
+// dimension whose value the call learns only from the answer (a JOB_TYPE
+// filter on a call marked JobTypeKnownOnlyAfterAnswer that names no job
+// type), never matches, even with no value to compare, so such a rule is left
+// to the platform rather than widened to every request, while
+// coversFoldedCallScope treats the filter as matching.
+func (f Filter) evaluable(ec EvalContext) bool {
 	if !supportedOperators[f.Operator] {
 		return false
 	}
@@ -92,13 +95,16 @@ func (f Filter) evaluable() bool {
 	case DimensionProvider, DimensionSubscriber:
 		return true
 	}
-	_, known := EvalContext{}.valueOf(f.Dimension)
+	_, known := ec.valueOf(f.Dimension)
 	return known
 }
 
 func (f Filter) matches(ec EvalContext) bool {
-	if !f.evaluable() {
+	if !f.evaluable(ec) {
 		return false
+	}
+	if f.Dimension == DimensionJobType {
+		f, ec.JobType = f.caseFolded(), strings.ToLower(ec.JobType)
 	}
 	if f.Operator == OperatorIn {
 		return f.matchesAnyValue(ec)

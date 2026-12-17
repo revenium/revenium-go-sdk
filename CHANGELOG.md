@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.3.0] - 2026-12-17
+
+### Added
+
+- **Jobs**: `JobClient.GetJobTransactionsPage(jobID, *JobTransactionsParams)` reads one page of a job's
+  transactions, passing the opaque `Cursor` from the previous page and an optional `Size` (the platform defaults to
+  1000 and caps it there). `JobTimelineResource` gains `HasMore` and `Cursor`, which is nil on the last page
+- **Jobs**: `JobClient.ListOutcomeMetrics(jobID, *ListOutcomeMetricsParams)` reads one page of the metric values
+  recorded for a job as `JobOutcomeMetricValue`, up to 100 per page, with an optional zero-based `Page` and `Size`.
+  Values are ordered by the time Revenium recorded them, and a value that was later replaced stays listed with
+  `Active` false. To check whether an `AppendOutcomeMetrics` that failed with a 5xx or a lost connection stored its
+  values before resending, read every page once no other write to the job is running: a metric is stored when the
+  `Active` row for its key `Holds` it, with the same `Reason` and the `Value` rounded to 10 decimal places as
+  Revenium stores it
+- **Enforcement**: `ErrCostLimitExceeded.MetricType` carries what the blocking rule measures (`TOTAL_COST`,
+  `TOKEN_COUNT`, ...); empty means a cost rule, or a department budget block whose rule is missing from the payload,
+  where Revenium sends no metric and the message keeps dollars
+
+### Changed
+
+- **Enforcement**: a block by a rule that does not measure cost states its values in the rule's unit and starts with
+  "usage limit exceeded", for example `usage limit exceeded: 90 of 82.5 tokens DAILY reached (rule 83302)`. It used
+  to print them as dollars. Cost rules keep the same message. Code that searches the message for `cost limit exceeded`
+  no longer finds it on these blocks; match with `errors.As` and `*ErrCostLimitExceeded` instead
+- **Jobs**: `ListJobs` returns a `MeteringError` when Revenium answers 2xx with a body that is not a page: an empty
+  body, `null`, an array or an item that fails to decode. It used to return an empty page with zeroed paging
+
+### Deprecated
+
+- **Jobs**: `JobTimelineResource.TotalCount`, which the platform no longer sends. `GetJobTransactions` fills it with
+  the number of transactions read; the job total is `JobROIResource.TransactionCount`, returned by `GetJobROI`
+
+### Fixed
+
+- **Jobs**: `GetJobTransactions` returns every transaction of the job again, in order, since the platform started
+  paginating the endpoint (platform v2.30.0); against that platform it returned only the first 1000. It follows the
+  cursor page by page, one request per 1000 transactions, returns an error instead of a partial result when any
+  page fails or arrives cut off, and refuses a page that announces more but returns no cursor or one it already
+  followed, rather than looping. Its result always
+  has `HasMore` false and `Cursor` nil; use `GetJobTransactionsPage` for a bounded or resumable read. Against a
+  platform that does not paginate it still makes a single request
+- **Cost controls**: a spending limit scoped to a job type now blocks only calls of that job type, compared
+  ignoring letter case, instead of never blocking them, and when the platform lists a person's candidate caps
+  (`departmentBudgetCandidates`), a department budget with a job type row no longer blocks every call of that
+  person; a payload without the list still blocks every call of a listed person. The job type comes from the
+  call's usage metadata, then the job context, then `REVENIUM_AGENTIC_JOB_TYPE`, as on the record. A LiteLLM call
+  that names no job type of its own, in its usage metadata or job context, is judged without one, since the proxy
+  may name it only in its answer: `REVENIUM_AGENTIC_JOB_TYPE` does not count, a job type limit does not block the
+  call and leaves it to the platform, and a department budget with a job type row still blocks it, as before.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
@@ -1041,6 +1093,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-module layout** so consumers pull only the providers they need
 - **CI/CD pipeline** with GitHub Actions for automated testing across all modules
 
+[1.3.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.2.0
 [1.1.9]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.9
 [1.1.8]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.1.8

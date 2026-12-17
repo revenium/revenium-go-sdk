@@ -195,38 +195,62 @@ func TestPagedResponseGeneric(t *testing.T) {
 }
 
 func TestJobTimelineResourceJSONUnmarshal(t *testing.T) {
-	raw := `{
-		"transactions": [
-			{
-				"transactionId": "txn-001",
-				"timestamp": "2026-03-05T10:00:00Z",
-				"agent": "DocExtractor",
-				"model": "gpt-4",
-				"provider": "OpenAI",
-				"duration": 5000,
-				"cost": 0.0024,
-				"inputTokens": 500,
-				"outputTokens": 200,
-				"totalTokens": 700,
-				"status": "success"
-			}
-		],
-		"totalCount": 1
+	transaction := `{
+		"transactionId": "txn-001",
+		"timestamp": "2026-03-05T10:00:00Z",
+		"agent": "DocExtractor",
+		"model": "gpt-4",
+		"provider": "OpenAI",
+		"duration": 5000,
+		"cost": 0.0024,
+		"inputTokens": 500,
+		"outputTokens": 200,
+		"totalTokens": 700,
+		"status": "success"
 	}`
+	nextCursor := "p2"
+	cases := []struct {
+		name       string
+		raw        string
+		hasMore    bool
+		cursor     *string
+		totalCount int
+	}{
+		{
+			name:    "middle page",
+			raw:     `{"transactions":[` + transaction + `],"hasMore":true,"cursor":"p2"}`,
+			hasMore: true,
+			cursor:  &nextCursor,
+		},
+		{
+			name: "last page",
+			raw:  `{"transactions":[` + transaction + `],"hasMore":false,"cursor":null}`,
+		},
+		{
+			name:       "response before pagination",
+			raw:        `{"transactions":[` + transaction + `],"totalCount":1}`,
+			totalCount: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var timeline JobTimelineResource
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &timeline))
 
-	var timeline JobTimelineResource
-	require.NoError(t, json.Unmarshal([]byte(raw), &timeline))
+			assert.Equal(t, tc.hasMore, timeline.HasMore)
+			assert.Equal(t, tc.cursor, timeline.Cursor)
+			assert.Equal(t, tc.totalCount, timeline.TotalCount)
+			require.Len(t, timeline.Transactions, 1)
 
-	assert.Equal(t, 1, timeline.TotalCount)
-	require.Len(t, timeline.Transactions, 1)
-
-	tx := timeline.Transactions[0]
-	assert.Equal(t, "txn-001", tx.TransactionID)
-	assert.Equal(t, "2026-03-05T10:00:00Z", tx.Timestamp)
-	require.NotNil(t, tx.Agent)
-	assert.Equal(t, "DocExtractor", *tx.Agent)
-	require.NotNil(t, tx.Duration)
-	assert.Equal(t, int64(5000), *tx.Duration)
+			tx := timeline.Transactions[0]
+			assert.Equal(t, "txn-001", tx.TransactionID)
+			assert.Equal(t, "2026-03-05T10:00:00Z", tx.Timestamp)
+			require.NotNil(t, tx.Agent)
+			assert.Equal(t, "DocExtractor", *tx.Agent)
+			require.NotNil(t, tx.Duration)
+			assert.Equal(t, int64(5000), *tx.Duration)
+		})
+	}
 }
 
 func TestListJobsParamsOmitsEmpty(t *testing.T) {

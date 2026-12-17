@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/revenium/revenium-go-sdk/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -285,34 +286,215 @@ func TestGetJobROISuccess(t *testing.T) {
 	assert.Equal(t, int64(15), result.TransactionCount)
 }
 
-func TestGetJobTransactionsSuccess(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Contains(t, r.URL.Path, "/profitstream/v2/api/jobs/job-1/transactions")
+const transactionsPath = "/profitstream/v2/api/jobs/job-1/transactions"
 
-		agent := "DocExtractor"
-		duration := int64(5000)
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(JobTimelineResource{
-			Transactions: []JobTimelineEvent{
-				{
-					TransactionID: "txn-001",
-					Timestamp:     "2026-03-05T10:00:00Z",
-					Agent:         &agent,
-					Duration:      &duration,
-				},
+func serveTransactionPages(t *testing.T, pages ...string) (*scriptedServer, *JobClient) {
+	t.Helper()
+	answers := make([]func(w http.ResponseWriter), 0, len(pages))
+	for _, page := range pages {
+		answers = append(answers, answer(http.StatusOK, page))
+	}
+	return newScriptedServer(t, answers...)
+}
+
+func sentCursors(t *testing.T, script *scriptedServer) [][]string {
+	t.Helper()
+	requests := script.recorded()
+	cursors := make([][]string, 0, len(requests))
+	for _, request := range requests {
+		assert.Contains(t, request.path, transactionsPath)
+		cursors = append(cursors, request.query["cursor"])
+	}
+	return cursors
+}
+
+func TestGetJobTransactionsReadsEveryPage(t *testing.T) {
+	cases := []struct {
+		name    string
+		pages   []string
+		ids     []string
+		cursors [][]string
+	}{
+		{
+			name: "three pages",
+			pages: []string{
+				`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`,
+				`{"transactions":[{"transactionId":"txn-2"}],"hasMore":true,"cursor":"p3"}`,
+				`{"transactions":[{"transactionId":"txn-3"}],"hasMore":false,"cursor":null}`,
 			},
-			TotalCount: 1,
-		})
-	}))
-	defer server.Close()
+			ids:     []string{"txn-1", "txn-2", "txn-3"},
+			cursors: [][]string{nil, {"p2"}, {"p3"}},
+		},
+		{
+			name:    "a job without transactions",
+			pages:   []string{`{"transactions":[],"hasMore":false,"cursor":null}`},
+			ids:     []string{},
+			cursors: [][]string{nil},
+		},
+		{
+			name: "a platform that does not paginate",
+			pages: []string{`{"transactions":[{"transactionId":"txn-001","timestamp":"2026-03-05T10:00:00Z",` +
+				`"agent":"DocExtractor","duration":5000}],"totalCount":1}`},
+			ids:     []string{"txn-001"},
+			cursors: [][]string{nil},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := serveTransactionPages(t, tc.pages...)
 
-	client := newTestClient(t, server.URL)
+			result, err := client.GetJobTransactions("job-1")
+
+			require.NoError(t, err)
+			require.NotNil(t, result.Transactions)
+			ids := make([]string, 0, len(result.Transactions))
+			for _, txn := range result.Transactions {
+				ids = append(ids, txn.TransactionID)
+			}
+			assert.Equal(t, tc.ids, ids)
+			assert.False(t, result.HasMore)
+			assert.Nil(t, result.Cursor)
+			assert.Equal(t, len(tc.ids), result.TotalCount)
+			assert.Equal(t, tc.cursors, sentCursors(t, script))
+		})
+	}
+}
+
+func TestGetJobTransactionsRefusesACursorThatDoesNotAdvance(t *testing.T) {
+	cases := []struct {
+		name     string
+		pages    []string
+		requests int
+	}{
+		{
+			name:     "more pages announced without a cursor",
+			pages:    []string{`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":null}`},
+			requests: 1,
+		},
+		{
+			name: "more pages announced with an empty cursor",
+			pages: []string{
+				`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`,
+				`{"transactions":[{"transactionId":"txn-2"}],"hasMore":true,"cursor":""}`,
+			},
+			requests: 2,
+		},
+		{
+			name: "the same cursor returned twice",
+			pages: []string{
+				`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`,
+				`{"transactions":[{"transactionId":"txn-2"}],"hasMore":true,"cursor":"p2"}`,
+			},
+			requests: 2,
+		},
+		{
+			name: "cursors that cycle back to an earlier page",
+			pages: []string{
+				`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`,
+				`{"transactions":[{"transactionId":"txn-2"}],"hasMore":true,"cursor":"p3"}`,
+				`{"transactions":[{"transactionId":"txn-3"}],"hasMore":true,"cursor":"p2"}`,
+			},
+			requests: 3,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := serveTransactionPages(t, tc.pages...)
+
+			result, err := client.GetJobTransactions("job-1")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "job-1")
+			assert.Nil(t, result)
+			assert.Len(t, script.recorded(), tc.requests)
+		})
+	}
+}
+
+func TestGetJobTransactionsReturnsNothingWhenALaterPageFails(t *testing.T) {
+	cutOffBody := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", "64")
+		w.WriteHeader(http.StatusOK)
+	}
+	cases := []struct {
+		name     string
+		failure  func(w http.ResponseWriter)
+		requests int
+	}{
+		{name: "the platform refuses the cursor", failure: answer(http.StatusBadRequest, `{"error":"invalid cursor"}`), requests: 2},
+		{name: "the page body is cut off", failure: cutOffBody, requests: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := newScriptedServer(t,
+				answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`),
+				tc.failure)
+
+			result, err := client.GetJobTransactions("job-1")
+
+			require.Error(t, err)
+			assert.Nil(t, result)
+			assert.Len(t, script.recorded(), tc.requests)
+		})
+	}
+}
+
+func TestGetJobTransactionsResumesAtTheSameCursorAfterATransientFailure(t *testing.T) {
+	script, client := newScriptedServer(t,
+		answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"p2"}`),
+		answer(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
+		answer(http.StatusOK, `{"transactions":[{"transactionId":"txn-2"}],"hasMore":false,"cursor":null}`))
+
 	result, err := client.GetJobTransactions("job-1")
 
 	require.NoError(t, err)
-	assert.Equal(t, 1, result.TotalCount)
-	require.Len(t, result.Transactions, 1)
-	assert.Equal(t, "txn-001", result.Transactions[0].TransactionID)
+	require.Len(t, result.Transactions, 2)
+	assert.Equal(t, "txn-1", result.Transactions[0].TransactionID)
+	assert.Equal(t, "txn-2", result.Transactions[1].TransactionID)
+	assert.Equal(t, [][]string{nil, {"p2"}, {"p2"}}, sentCursors(t, script))
+}
+
+func TestGetJobTransactionsPageSendsCursorAndSize(t *testing.T) {
+	size := 250
+	cases := []struct {
+		name   string
+		params *JobTransactionsParams
+		cursor []string
+		size   []string
+	}{
+		{name: "no params", params: nil},
+		{name: "size only", params: &JobTransactionsParams{Size: &size}, size: []string{"250"}},
+		{name: "cursor and size", params: &JobTransactionsParams{Cursor: "c1", Size: &size}, cursor: []string{"c1"}, size: []string{"250"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, client := serveTransactionPages(t,
+				`{"transactions":[{"transactionId":"txn-1"}],"hasMore":true,"cursor":"c2"}`)
+
+			page, err := client.GetJobTransactionsPage("job-1", tc.params)
+
+			require.NoError(t, err)
+			requests := script.recorded()
+			require.Len(t, requests, 1)
+			assert.Contains(t, requests[0].path, transactionsPath)
+			assert.Equal(t, "team-123", requests[0].query.Get("teamId"))
+			assert.Equal(t, tc.cursor, requests[0].query["cursor"])
+			assert.Equal(t, tc.size, requests[0].query["size"])
+			assert.True(t, page.HasMore)
+			require.NotNil(t, page.Cursor)
+			assert.Equal(t, "c2", *page.Cursor)
+			require.Len(t, page.Transactions, 1)
+		})
+	}
+}
+
+func TestGetJobTransactionsPageRequiresJobID(t *testing.T) {
+	client := newTestClient(t, "http://unused")
+
+	_, err := client.GetJobTransactionsPage("", nil)
+
+	require.Error(t, err)
+	assert.True(t, core.IsValidationError(err))
 }
 
 func TestGetConversionFunnelSuccess(t *testing.T) {
@@ -391,7 +573,7 @@ func TestNormalizePagedResponseStandardFormat(t *testing.T) {
 		"page": {"size": 20, "totalElements": 1, "totalPages": 1, "number": 0}
 	}`)
 
-	result, err := normalizePagedResponse[JobResource](raw)
+	result, err := normalizePagedResponse[JobResource](raw, jobResourceListRel)
 	require.NoError(t, err)
 	assert.Len(t, result.Content, 1)
 	assert.Equal(t, "j1", result.Content[0].AgenticJobID)
@@ -403,7 +585,7 @@ func TestNormalizePagedResponseHALFormat(t *testing.T) {
 		"page": {"size": 10, "totalElements": 1, "totalPages": 1, "number": 0}
 	}`)
 
-	result, err := normalizePagedResponse[JobResource](raw)
+	result, err := normalizePagedResponse[JobResource](raw, jobResourceListRel)
 	require.NoError(t, err)
 	assert.Len(t, result.Content, 1)
 	assert.True(t, result.Content[0].HasOutcome)
@@ -412,9 +594,64 @@ func TestNormalizePagedResponseHALFormat(t *testing.T) {
 func TestNormalizePagedResponseEmptyResponse(t *testing.T) {
 	raw := json.RawMessage(`{}`)
 
-	result, err := normalizePagedResponse[JobResource](raw)
+	result, err := normalizePagedResponse[JobResource](raw, jobResourceListRel)
 	require.NoError(t, err)
 	assert.Empty(t, result.Content)
+}
+
+func TestNormalizePagedResponseFailsOnABodyThatIsNotAPage(t *testing.T) {
+	cases := map[string]json.RawMessage{
+		"empty body":       nil,
+		"null":             json.RawMessage(`null`),
+		"array":            json.RawMessage(`[]`),
+		"undecodable item": json.RawMessage(`{"_embedded":{"jobResourceList":[{"hasOutcome":"yes"}]}}`),
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			result, err := normalizePagedResponse[JobResource](raw, jobResourceListRel)
+
+			require.Error(t, err)
+			assert.True(t, core.IsMeteringError(err), "got %v", err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestNormalizePagedResponseTreatsANullCollectionAsAbsent(t *testing.T) {
+	cases := map[string]struct {
+		raw  json.RawMessage
+		jobs []string
+	}{
+		"null content falls back to the HAL rel": {json.RawMessage(`{"content":null,"_embedded":{"jobResourceList":[{"agenticJobId":"j1"}]}}`), []string{"j1"}},
+		"null content without a HAL rel":         {json.RawMessage(`{"content":null}`), []string{}},
+		"null HAL rel":                           {json.RawMessage(`{"_embedded":{"jobResourceList":null}}`), []string{}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			result, err := normalizePagedResponse[JobResource](tc.raw, jobResourceListRel)
+
+			require.NoError(t, err)
+			require.NotNil(t, result.Content)
+			jobIDs := []string{}
+			for _, job := range result.Content {
+				jobIDs = append(jobIDs, job.AgenticJobID)
+			}
+			assert.Equal(t, tc.jobs, jobIDs)
+		})
+	}
+}
+
+func TestNormalizePagedResponseIgnoresOtherEmbeddedRels(t *testing.T) {
+	raw := json.RawMessage(`{
+		"_embedded": {"jobResourceList": [{"agenticJobId": "j1"}], "summary": {"count": 1}},
+		"page": {"size": 10, "totalElements": 1, "totalPages": 1, "number": 0}
+	}`)
+
+	result, err := normalizePagedResponse[JobResource](raw, jobResourceListRel)
+
+	require.NoError(t, err)
+	require.Len(t, result.Content, 1)
+	assert.Equal(t, "j1", result.Content[0].AgenticJobID)
 }
 
 func TestJobIDURLEncoding(t *testing.T) {

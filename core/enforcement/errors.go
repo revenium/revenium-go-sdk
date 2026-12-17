@@ -1,6 +1,10 @@
 package enforcement
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // ErrCostLimitExceeded is returned by Engine.Check when a request is blocked
 // by an enforcement rule. The struct mirrors the Node SDK's CostLimitExceeded
@@ -31,7 +35,8 @@ type ErrCostLimitExceeded struct {
 	// every EvalContext dimension (subscriber, product, model, provider, agent,
 	// organization, task type, credential). Surfaced so callers can log or
 	// surface which call was rejected.
-	Context EvalContext
+	Context    EvalContext
+	MetricType string
 }
 
 // Error implements the error interface.
@@ -40,8 +45,46 @@ func (e *ErrCostLimitExceeded) Error() string {
 	if period == "" {
 		period = "limit"
 	}
-	return fmt.Sprintf("cost limit exceeded: $%.2f of $%.2f %s reached (rule %s)",
-		e.CurrentValue, e.Threshold, period, e.RuleID)
+	if isMoneyMetric(e.MetricType) {
+		return fmt.Sprintf("cost limit exceeded: $%.2f of $%.2f %s reached (rule %s)",
+			e.CurrentValue, e.Threshold, period, e.RuleID)
+	}
+	return fmt.Sprintf("usage limit exceeded: %s of %s %s %s reached (rule %s)",
+		formatQuantity(e.CurrentValue), formatQuantity(e.Threshold), metricUnit(e.MetricType), period, e.RuleID)
+}
+
+func formatQuantity(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+var metricUnits = map[string]string{
+	"TOKEN_COUNT":        "tokens",
+	"INPUT_TOKEN_COUNT":  "input tokens",
+	"OUTPUT_TOKEN_COUNT": "output tokens",
+	"CACHED_TOKEN_COUNT": "cached tokens",
+	"ERROR_COUNT":        "errors",
+	"IMAGE_COUNT":        "images",
+	"VIDEO_COUNT":        "videos",
+	"AUDIO_COUNT":        "audio files",
+	"CHARACTER_COUNT":    "characters",
+	"CREDITS_CONSUMED":   "credits",
+	"TOOL_CALL_COUNT":    "tool calls",
+}
+
+func isMoneyMetric(metricType string) bool {
+	switch normalizedMetric(metricType) {
+	case "", metricTotalCost, metricToolCost:
+		return true
+	}
+	return false
+}
+
+func metricUnit(metricType string) string {
+	metric := normalizedMetric(metricType)
+	if unit, ok := metricUnits[metric]; ok {
+		return unit
+	}
+	return strings.ReplaceAll(strings.ToLower(metric), "_", " ")
 }
 
 // Is lets callers match with errors.Is against a package-level sentinel if

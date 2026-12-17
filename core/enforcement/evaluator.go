@@ -61,7 +61,7 @@ func (r *Rule) breachFor(ec EvalContext) (float64, bool) {
 		}
 		return entry.CurrentValue, true
 	}
-	if r.measuresCost() {
+	if r.expectsGroupBreakdown() {
 		return 0, false
 	}
 	return r.CurrentValue, r.Breached
@@ -166,5 +166,6 @@ func (r *Rule) costLimitError(currentValue float64, ec EvalContext) *ErrCostLimi
 		PeriodType:   r.PeriodType,
 		Action:       ActionBlock,
 		Context:      ec,
+		MetricType:   r.MetricType,
 	}
 }

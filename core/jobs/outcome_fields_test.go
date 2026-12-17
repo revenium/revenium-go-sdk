@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 type recordedRequest struct {
 	method string
 	path   string
+	query  url.Values
 	body   string
 }
 
@@ -36,7 +38,7 @@ func newScriptedServer(t *testing.T, answers ...func(w http.ResponseWriter)) (*s
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		script.mu.Lock()
-		script.requests = append(script.requests, recordedRequest{r.Method, r.URL.Path, string(body)})
+		script.requests = append(script.requests, recordedRequest{r.Method, r.URL.Path, r.URL.Query(), string(body)})
 		answer := script.answers[min(len(script.requests), len(script.answers))-1]
 		script.mu.Unlock()
 		answer(w)
@@ -406,7 +408,7 @@ func TestReportJobOutcome_A409AfterAGatewayErrorStaysAConflictWhenMetricsWereSen
 
 	assert.Nil(t, result)
 	var reported *OutcomeAlreadyReportedError
-	require.ErrorAs(t, err, &reported, "Revenium cannot show whether the metrics were stored, so the conflict stands")
+	require.ErrorAs(t, err, &reported, "the job read does not carry the metrics, so the conflict stands")
 	assert.Len(t, script.recorded(), 2)
 }
 
@@ -438,6 +440,144 @@ func TestGetJobOutcomeHistory_ReadsThePlatformsHistoryRows(t *testing.T) {
 	assert.Equal(t, 2, history[1].AmendmentSequence)
 	require.NotNil(t, history[1].Reason)
 	assert.Equal(t, "late correction", *history[1].Reason)
+}
+
+func TestListOutcomeMetrics_ReadsOnePageOfRecordedValues(t *testing.T) {
+	script, client := newScriptedServer(t, answer(http.StatusOK, `{"_embedded":{"jobOutcomeMetricResourceList":[`+
+		`{"key":"quality_rate","value":0.7,"provenance":"SELF_REPORTED","recordedBy":"rev_sk_1","source":"api","recordedAt":"2026-12-01T10:00:00Z","active":false},`+
+		`{"key":"quality_rate","value":0.8,"provenance":"ATTESTED","recordedBy":"rev_sk_1","source":"api","reason":"recount","recordedAt":"2026-12-01T11:00:00Z","active":true,`+
+		`"_links":{"self":{"href":"https://api.revenium.ai/profitstream/v2/api/jobs/loan-77/outcome/metrics"}}}]},`+
+		`"page":{"size":50,"totalElements":2,"totalPages":1,"number":1}}`))
+
+	page, err := client.ListOutcomeMetrics("loan-77", &ListOutcomeMetricsParams{Page: ptr(1), Size: ptr(50)})
+
+	require.NoError(t, err)
+	requests := script.recorded()
+	require.Len(t, requests, 1)
+	assert.Equal(t, http.MethodGet, requests[0].method)
+	assert.Equal(t, "/profitstream/v2/api/jobs/loan-77/outcome/metrics", requests[0].path)
+	assert.Equal(t, "1", requests[0].query.Get("page"))
+	assert.Equal(t, "50", requests[0].query.Get("size"))
+	assert.Equal(t, "team-123", requests[0].query.Get("teamId"))
+	require.Len(t, page.Content, 2)
+	assert.False(t, page.Content[0].Active)
+	assert.Nil(t, page.Content[0].Reason)
+	replacement := page.Content[1]
+	assert.Equal(t, "quality_rate", replacement.Key)
+	assert.Equal(t, "rev_sk_1", replacement.RecordedBy)
+	assert.Equal(t, "api", replacement.Source)
+	assert.Equal(t, 0.8, replacement.Value)
+	assert.Equal(t, MetricAttested, replacement.Provenance)
+	require.NotNil(t, replacement.Reason)
+	assert.Equal(t, "recount", *replacement.Reason)
+	assert.True(t, replacement.RecordedAt.Equal(time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)))
+	assert.True(t, replacement.Active)
+	assert.Equal(t, 2, page.Page.TotalElements)
+}
+
+func TestListOutcomeMetrics_AJobWithNoValuesReturnsAnEmptyPageWithTheServersPaging(t *testing.T) {
+	script, client := newScriptedServer(t, answer(http.StatusOK, `{"page":{"size":100,"totalElements":0,"totalPages":0,"number":0}}`))
+
+	page, err := client.ListOutcomeMetrics("loan-77", nil)
+
+	require.NoError(t, err)
+	requests := script.recorded()
+	require.Len(t, requests, 1)
+	assert.False(t, requests[0].query.Has("page"))
+	assert.False(t, requests[0].query.Has("size"))
+	assert.Equal(t, "team-123", requests[0].query.Get("teamId"))
+	require.NotNil(t, page.Content)
+	assert.Len(t, page.Content, 0)
+	assert.Equal(t, PageInfo{Size: 100}, page.Page)
+}
+
+func TestListOutcomeMetrics_APageBeyondTheEndKeepsTheJobsTotals(t *testing.T) {
+	_, client := newScriptedServer(t, answer(http.StatusOK, `{"page":{"size":100,"totalElements":250,"totalPages":3,"number":9}}`))
+
+	page, err := client.ListOutcomeMetrics("loan-77", &ListOutcomeMetricsParams{Page: ptr(9)})
+
+	require.NoError(t, err)
+	assert.Empty(t, page.Content)
+	assert.Equal(t, PageInfo{Size: 100, TotalElements: 250, TotalPages: 3, Number: 9}, page.Page)
+}
+
+func TestListOutcomeMetrics_FailsWhenARecordedValueCannotBeRead(t *testing.T) {
+	cases := map[string]string{
+		"non-numeric value":      `{"key":"quality_rate","value":"x","active":true}`,
+		"value beyond float64":   `{"key":"quality_rate","value":1e999,"active":true}`,
+		"non RFC 3339 timestamp": `{"key":"quality_rate","value":0.8,"recordedAt":"2026-12-01 10:00:00","active":true}`,
+	}
+	for name, row := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, client := newScriptedServer(t, answer(http.StatusOK, `{"_embedded":{"jobOutcomeMetricResourceList":[`+
+				`{"key":"cost","value":1,"recordedAt":"2026-12-01T10:00:00Z","active":true},`+row+`]},`+
+				`"page":{"size":100,"totalElements":2,"totalPages":1,"number":0}}`))
+
+			page, err := client.ListOutcomeMetrics("loan-77", nil)
+
+			require.Error(t, err)
+			assert.True(t, core.IsMeteringError(err), "got %v", err)
+			assert.Nil(t, page)
+		})
+	}
+}
+
+func TestListOutcomeMetrics_ReadsThePageAfterATransientFailure(t *testing.T) {
+	failures := map[string]func(w http.ResponseWriter){
+		"throttled":     answer(http.StatusTooManyRequests, ""),
+		"server error":  answer(http.StatusInternalServerError, "boom"),
+		"gateway error": answer(http.StatusBadGateway, "bad gateway"),
+	}
+	for name, failure := range failures {
+		t.Run(name, func(t *testing.T) {
+			script, client := newScriptedServer(t, failure, answer(http.StatusOK, `{"_embedded":{"jobOutcomeMetricResourceList":[`+
+				`{"key":"cost","value":1,"recordedAt":"2026-12-01T10:00:00Z","active":true}]},`+
+				`"page":{"size":100,"totalElements":1,"totalPages":1,"number":0}}`))
+
+			page, err := client.ListOutcomeMetrics("loan-77", nil)
+
+			require.NoError(t, err)
+			require.Len(t, page.Content, 1)
+			assert.Equal(t, "cost", page.Content[0].Key)
+			assert.Len(t, script.recorded(), 2)
+		})
+	}
+}
+
+func TestListOutcomeMetrics_RefusesAnEmptyJobID(t *testing.T) {
+	script, client := newScriptedServer(t, answer(http.StatusOK, `{}`))
+
+	_, err := client.ListOutcomeMetrics("", nil)
+
+	require.Error(t, err)
+	assert.True(t, core.IsValidationError(err))
+	assert.Empty(t, script.recorded())
+}
+
+func TestJobOutcomeMetricValue_HoldsTheMetricAsReveniumStoresIt(t *testing.T) {
+	cases := []struct {
+		name   string
+		sent   OutcomeMetric
+		stored string
+		holds  bool
+	}{
+		{"same key and value", OutcomeMetric{Key: "quality_rate", Value: 0.8}, `{"key":"quality_rate","value":0.8}`, true},
+		{"different key", OutcomeMetric{Key: "quality_rate", Value: 0.8}, `{"key":"cost","value":0.8}`, false},
+		{"different value", OutcomeMetric{Key: "quality_rate", Value: 0.8}, `{"key":"quality_rate","value":0.81}`, false},
+		{"value rounded to ten places", OutcomeMetric{Key: "quality_rate", Value: 1.0 / 3}, `{"key":"quality_rate","value":0.3333333333}`, true},
+		{"stored value a float64 cannot hold at ten places", OutcomeMetric{Key: "cost", Value: 1000000000000.0}, `{"key":"cost","value":1000000000000.0000000001}`, false},
+		{"replacement with its reason", OutcomeMetric{Key: "quality_rate", Value: 0.8, Reason: "attested recount"}, `{"key":"quality_rate","value":0.8,"reason":"attested recount"}`, true},
+		{"earlier row with the same value but not the replacement's reason", OutcomeMetric{Key: "quality_rate", Value: 0.8, Reason: "attested recount"}, `{"key":"quality_rate","value":0.8}`, false},
+		{"reason stored but not sent", OutcomeMetric{Key: "quality_rate", Value: 0.8}, `{"key":"quality_rate","value":0.8,"reason":"recount"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var recorded JobOutcomeMetricValue
+			require.NoError(t, json.Unmarshal([]byte(tc.stored), &recorded))
+
+			assert.Equal(t, tc.holds, recorded.Holds(tc.sent))
+		})
+	}
 }
 
 func storedOutcome(fields map[string]any) *JobResource {
@@ -640,12 +780,20 @@ var reads = map[string]func(*JobClient) error{
 		_, err := c.GetJobTransactions("loan-77")
 		return err
 	},
+	"GetJobTransactionsPage": func(c *JobClient) error {
+		_, err := c.GetJobTransactionsPage("loan-77", nil)
+		return err
+	},
 	"GetConversionFunnel": func(c *JobClient) error {
 		_, err := c.GetConversionFunnel(nil)
 		return err
 	},
 	"GetJobOutcomeHistory": func(c *JobClient) error {
 		_, err := c.GetJobOutcomeHistory("loan-77")
+		return err
+	},
+	"ListOutcomeMetrics": func(c *JobClient) error {
+		_, err := c.ListOutcomeMetrics("loan-77", nil)
 		return err
 	},
 }
