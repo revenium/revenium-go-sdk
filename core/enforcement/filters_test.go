@@ -84,6 +84,7 @@ func TestFilterMatches(t *testing.T) {
 		Model: "gpt-4.1-nano", Provider: "OPENAI", ProductName: "assistant", Agent: "batch-bot",
 		Organization: "acme", TaskType: "summarize", Credential: "prod-key",
 	}
+	nightly := EvalContext{JobType: "Nightly-Report"}
 
 	cases := []struct {
 		name   string
@@ -126,6 +127,21 @@ func TestFilterMatches(t *testing.T) {
 		{"organization IS", isFilter(DimensionOrganization, "acme"), full, true},
 		{"organization IN miss", in(DimensionOrganization, "globex"), full, false},
 		{"task type IS", isFilter(DimensionTaskType, "summarize"), full, true},
+		{"job type IS same job type", isFilter(DimensionJobType, "Nightly-Report"), nightly, true},
+		{"job type IS ignores case", isFilter(DimensionJobType, "nightly-report"), nightly, true},
+		{"job type IS other job type", isFilter(DimensionJobType, "chat"), nightly, false},
+		{"job type IS, no job type sent", isFilter(DimensionJobType, "nightly-report"), full, false},
+		{"job type IS_NOT same job type in other case", op(DimensionJobType, OperatorIsNot, "NIGHTLY-REPORT"), nightly, false},
+		{"job type IS_NOT, no job type sent", op(DimensionJobType, OperatorIsNot, "nightly-report"), full, true},
+		{"job type IS_NOT other job type", op(DimensionJobType, OperatorIsNot, "chat"), nightly, true},
+		{"job type IN ignores case", in(DimensionJobType, "chat", "NIGHTLY-REPORT"), nightly, true},
+		{"job type IN miss", in(DimensionJobType, "chat"), nightly, false},
+		{"job type IN, no job type sent", in(DimensionJobType, "nightly-report"), full, false},
+		{"job type CONTAINS ignores case", op(DimensionJobType, OperatorContains, "REPORT"), nightly, true},
+		{"job type STARTS_WITH ignores case", op(DimensionJobType, OperatorStartsWith, "NIGHTLY"), nightly, true},
+		{"job type ENDS_WITH ignores case", op(DimensionJobType, OperatorEndsWith, "-REPORT"), nightly, true},
+		{"job type IS on a call whose job type only the proxy knows", isFilter(DimensionJobType, "nightly-report"), full.JobTypeKnownOnlyAfterAnswer(), false},
+		{"job type IS_NOT on a call whose job type only the proxy knows", op(DimensionJobType, OperatorIsNot, "nightly-report"), full.JobTypeKnownOnlyAfterAnswer(), false},
 		{"credential IS", isFilter(DimensionCredential, "prod-key"), full, true},
 		{"credential IS other", isFilter(DimensionCredential, "dev-key"), full, false},
 		{"provider IS exact", isFilter(DimensionProvider, "OPENAI"), full, true},

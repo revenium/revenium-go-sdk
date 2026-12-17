@@ -3,7 +3,7 @@ module github.com/revenium/revenium-go-sdk/litellm
 go 1.22
 
 require (
-	github.com/revenium/revenium-go-sdk/core v1.2.0
+	github.com/revenium/revenium-go-sdk/core v1.3.1
 	github.com/stretchr/testify v1.11.1
 )
 

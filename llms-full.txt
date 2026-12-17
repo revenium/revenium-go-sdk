@@ -642,7 +642,7 @@ A job has one outcome: a second report returns `OutcomeAlreadyReportedError`. A 
 - `Metadata` matches when it is the same JSON, in any key order, with numbers compared exactly.
 - `ReportedBy`, when you set it, must be the reporter of the only entry in the outcome history.
 
-A report that carried `Metrics` is never confirmed this way, because Revenium does not return per-job metrics. Amendments and `AppendOutcomeMetrics` are not resent after a timeout.
+A report that carried `Metrics` is never confirmed this way, because the job read used for that check does not carry the metrics. Amendments and `AppendOutcomeMetrics` are not resent after a timeout.
 
 ### Failure Reasons and Per-Job Metrics
 
@@ -659,12 +659,31 @@ _, err := client.ReportJobOutcome("loan-77", &jobs.JobOutcome{
 })
 ```
 
-Add a metric that arrives after the outcome with `AppendOutcomeMetrics`. A value for a key the job already has replaces it and needs a `Reason`. It is retried only on a 429; the SDK cannot read per-job metrics back, so if it fails with a 5xx or a lost connection, resend with a `Reason` on every entry: a value that was stored is then replaced, never counted twice:
+Add a metric that arrives after the outcome with `AppendOutcomeMetrics`. A value for a key the job already has replaces it and needs a `Reason`. It is retried only on a 429. If it fails with a 5xx or a lost connection, `ListOutcomeMetrics` shows whether the values were stored: once no other write to the job is running, read every page, and a metric counts as stored when the `Active` row for its key `Holds` it: the same `Reason`, and the `Value` as Revenium stores it, rounded to 10 decimal places. Comparing the `Reason` tells a replacement apart from an earlier row with the same value. Resend only the missing ones; a `Reason` on every entry still makes a resend safe, because a value that was stored is then replaced, never counted twice:
 
 ```go
 err = client.AppendOutcomeMetrics("loan-77", []jobs.OutcomeMetric{
     {Key: "quality_rate", Value: 0.88, Reason: "regraded by reviewer"},
 })
+```
+
+`ListOutcomeMetrics` reads one page of a job's metric values, up to 100 per page, ordered by the time Revenium recorded each value. A value that was later replaced stays listed with `Active` false, so use `Active` to find the current value of a key. Read pages until `Page.TotalPages`:
+
+```go
+for pageNumber := 0; ; pageNumber++ {
+    page, err := client.ListOutcomeMetrics("loan-77", &jobs.ListOutcomeMetricsParams{Page: &pageNumber})
+    if err != nil {
+        return err
+    }
+    for _, metric := range page.Content {
+        if metric.Active {
+            fmt.Println(metric.Key, metric.Value)
+        }
+    }
+    if pageNumber+1 >= page.Page.TotalPages {
+        break
+    }
+}
 ```
 
 ### Amending an Outcome
@@ -917,7 +936,7 @@ Each provider's `Initialize()` / `NewReveniumX()` calls `enforcement.StartFor(cf
 
 - Decides each breached rule for the calling person, as the Revenium platform does
 - Department budgets block only the people listed in the payload's `departmentBudgetBlocks`
-- Other rules apply only when every filter covers the request (`IS`, `IS_NOT`, `IN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH`); a rule with no filters covers everyone
+- Other rules apply only when every filter covers the request (`IS`, `IS_NOT`, `IN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH` on model, provider, product, subscriber, agent, organization, task type, job type (ignoring letter case) and credential); a rule with no filters covers everyone
 - Per-person caps (`groupBy: SUBSCRIBER`) block only a caller whose own `groupBreakdown` entry is breached
 - Subscriber filters compare the email case-insensitively when the call carries one, else the id
 - Model filters match the names the platform may meter for the call (`MODEL IS gpt-4.1-nano-2025-04-14` covers a `gpt-4.1-nano` call, which OpenAI serves and the OpenAI record carries under that dated name); `IS_NOT` leaves out only a call that names its own snapshot, so `MODEL IS_NOT gpt-4.1-nano` still covers `gpt-4.1-nano`. This applies to OpenAI chat, responses, text completions and embeddings, Anthropic messages, Grok, and LiteLLM chat routes to OpenAI, Azure, Anthropic, xAI and any route no provider pattern recognises; Azure chat and text completions (recorded under the deployment name), LiteLLM routes to providers known to serve the exact name, LiteLLM embeddings, and every other provider compare the requested name exactly
@@ -937,8 +956,11 @@ type ErrCostLimitExceeded struct {
     PeriodType   string      // DAILY / WEEKLY / MONTHLY / QUARTERLY
     Action       Action      // BLOCK
     Context      EvalContext
+    MetricType   string      // TOTAL_COST, TOKEN_COUNT, ...; empty means cost or unknown
 }
 ```
+
+`Error()` states the values in the rule's unit; only cost rules (`TOTAL_COST`, `TOOL_COST`, empty) hold dollars. A department budget block whose rule is missing from the payload has an empty `MetricType` and a `Threshold` of 0.
 
 Recover with `errors.As`:
 
@@ -947,8 +969,7 @@ resp, err := client.Chat().Completions().New(ctx, params)
 if err != nil {
     var ece *enforcement.ErrCostLimitExceeded
     if errors.As(err, &ece) {
-        log.Printf("blocked by rule %s: $%.2f of $%.2f %s limit",
-            ece.RuleID, ece.CurrentValue, ece.Threshold, ece.PeriodType)
+        log.Printf("blocked: %v", ece)
         return
     }
     return

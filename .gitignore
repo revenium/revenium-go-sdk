@@ -27,7 +27,11 @@ vendor/
 .vscode/
 .idea/
 .taskmaster/
-.claude/
+.claude/*
+!.claude/commands/
+.claude/commands/*
+!.claude/commands/go-api-drift-local.md
+!.claude/commands/go-api-exclusions.yaml
 *.swp
 *.swo
 *~

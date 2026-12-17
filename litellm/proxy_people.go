@@ -85,14 +85,16 @@ func (r *ReveniumLiteLLM) checkEmbeddingCostControls(ctx context.Context, reques
 // checkCostControlsForModels judges the call as every one of models, as the
 // person the proxy remembered; recordsServedName says the record will carry the
 // name the proxy served (chat), so dated-name matching may apply, while an
-// embedding records the requested name and compares exactly.
+// embedding records the requested name and compares exactly. Every call is
+// marked JobTypeKnownOnlyAfterAnswer, since the proxy may name the job type
+// only in its answer, after this pre-call check already ran.
 func (r *ReveniumLiteLLM) checkCostControlsForModels(ctx context.Context, models []string, payload interface{}, recordsServedName bool) error {
 	metadata := core.GetUsageMetadata(ctx)
 	if subscriber := r.proxyPeople.recall(requestUser(payload)); subscriber != nil {
 		metadata = MergeMetadata(metadata, map[string]interface{}{"subscriber": subscriber})
 	}
 	for _, model := range models {
-		evalCtx := enforcement.NewEvalContextFromMetadata(ctx, metadata, ExtractModelName(model), ExtractProvider(model))
+		evalCtx := enforcement.NewEvalContextFromMetadata(ctx, metadata, ExtractModelName(model), ExtractProvider(model)).JobTypeKnownOnlyAfterAnswer()
 		if recordsServedName && servesDatedSnapshots(model) {
 			evalCtx = evalCtx.ServedModelMayBeDated()
 		}

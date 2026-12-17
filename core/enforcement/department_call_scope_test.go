@@ -327,11 +327,48 @@ func TestEvaluate_DepartmentCandidateOnADimensionTheCallOmits(t *testing.T) {
 	}
 	candidates := `{"alice@example.com": [{"ruleId": 5, "tier": "BLOCK", "departmentId": 7, "balance": 12}]}`
 
-	for _, dimension := range []string{"PRODUCT", "ORGANIZATION", "TASK_TYPE", "AGENT", "CREDENTIAL"} {
+	for _, dimension := range []string{"PRODUCT", "ORGANIZATION", "TASK_TYPE", "JOB_TYPE", "AGENT", "CREDENTIAL"} {
 		t.Run(dimension+" cap lets a call that carries no "+dimension+" through", func(t *testing.T) {
 			set, err := decodeRuleSet([]byte(departmentPayload(scopedCap(dimension), candidates)))
 			require.NoError(t, err)
 			assertVerdict(t, set, passes(aliceOnAnthropic))
+		})
+	}
+}
+
+func TestEvaluate_DepartmentCandidateWithAJobTypeRowRefusesOnlyThatJobType(t *testing.T) {
+	jobTypeCap := func(dimension string) string {
+		return `{"ruleId": 5, "threshold": 10, "currentValue": 20, "breached": true, "shadowMode": false,
+			"action": "BLOCK", "departmentId": 7,
+			"filters": [{"dimension": "DEPARTMENT", "operator": "IS", "value": "7"},
+			            {"dimension": "` + dimension + `", "operator": "IS", "value": "nightly-report"}]}`
+	}
+	jobType := func(name string) EvalContext {
+		ec := alice
+		ec.JobType = name
+		return ec
+	}
+	onlyJobTypeCap := `{"alice@example.com": [{"ruleId": 5, "tier": "BLOCK", "departmentId": 7, "balance": 12}]}`
+	thenWholeCap := `{"alice@example.com": [{"ruleId": 5, "tier": "BLOCK", "departmentId": 7, "balance": 12},
+		{"ruleId": 2, "tier": "BLOCK", "departmentId": 7, "balance": 15}]}`
+
+	cases := []struct {
+		name       string
+		rules      string
+		candidates string
+		want       expectation
+	}{
+		{"a call of that job type is refused", jobTypeCap("JOB_TYPE"), onlyJobTypeCap, blocked(jobType("Nightly-Report"), "5", 12)},
+		{"a call of another job type passes", jobTypeCap("JOB_TYPE"), onlyJobTypeCap, passes(jobType("chat"))},
+		{"a call whose job type only the proxy knows is refused as before", jobTypeCap("JOB_TYPE"), onlyJobTypeCap, blocked(alice.JobTypeKnownOnlyAfterAnswer(), "5", 12)},
+		{"a call of another job type moves on to the next candidate", jobTypeCap("JOB_TYPE") + "," + wholeDepartmentCap, thenWholeCap, blocked(jobType("chat"), "2", 15)},
+		{"a row on a dimension the SDK cannot see still refuses every call", jobTypeCap("TOOL"), onlyJobTypeCap, blocked(jobType("chat"), "5", 12)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := decodeRuleSet([]byte(departmentPayload(tc.rules, tc.candidates)))
+			require.NoError(t, err)
+			assertVerdict(t, set, tc.want)
 		})
 	}
 }

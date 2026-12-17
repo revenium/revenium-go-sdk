@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -103,9 +104,91 @@ type OutcomeMetric struct {
 	RecordedAt *time.Time       `json:"recordedAt,omitempty"`
 }
 
+// JobOutcomeMetricValue is one metric value recorded for a job. Active is
+// false when a later value for the same key replaced it. Value is a float64
+// like OutcomeMetric.Value, so a stored value with more than about 15
+// significant digits reads back rounded; Holds and MarshalJSON compare and
+// write the exact decimal Revenium sent instead once this value has been
+// decoded from JSON, so editing Value after decoding does not change what
+// either one reports.
+type JobOutcomeMetricValue struct {
+	Key        string           `json:"key"`
+	Value      float64          `json:"value"`
+	Provenance MetricProvenance `json:"provenance"`
+	RecordedBy string           `json:"recordedBy"`
+	Source     string           `json:"source"`
+	Reason     *string          `json:"reason,omitempty"`
+	RecordedAt time.Time        `json:"recordedAt"`
+	Active     bool             `json:"active"`
+
+	exactValue json.Number
+	// decodedFromJSON is set by UnmarshalJSON so Holds can tell a row whose
+	// JSON carried no value apart from one built directly in Go with a real
+	// Value (from a cache, a test, or another decoder): only the former
+	// cannot be told apart from an explicit zero and must never hold.
+	decodedFromJSON bool
+}
+
+// UnmarshalJSON also keeps Value's exact decimal text, which a float64
+// cannot always hold at the 10 places Revenium stores.
+func (v *JobOutcomeMetricValue) UnmarshalJSON(data []byte) error {
+	type plainJobOutcomeMetricValue JobOutcomeMetricValue
+	var exact struct {
+		Value json.Number `json:"value"`
+	}
+	if err := json.Unmarshal(data, (*plainJobOutcomeMetricValue)(v)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &exact); err != nil {
+		return err
+	}
+	v.exactValue = exact.Value
+	v.decodedFromJSON = true
+	return nil
+}
+
+// MarshalJSON writes back a missing or null value as null, so a row cached
+// to JSON and decoded again keeps failing Holds instead of reading back as
+// a confirmed zero. An explicit zero, and a Value set directly in Go, are
+// written as the number they are.
+func (v JobOutcomeMetricValue) MarshalJSON() ([]byte, error) {
+	type plainJobOutcomeMetricValue JobOutcomeMetricValue
+	aux := struct {
+		plainJobOutcomeMetricValue
+		Value *json.Number `json:"value"`
+	}{plainJobOutcomeMetricValue: plainJobOutcomeMetricValue(v)}
+	switch {
+	case v.decodedFromJSON && v.exactValue == "":
+		aux.Value = nil
+	case v.exactValue != "":
+		exact := v.exactValue
+		aux.Value = &exact
+	default:
+		exact := json.Number(strconv.FormatFloat(v.Value, 'f', -1, 64))
+		aux.Value = &exact
+	}
+	return json.Marshal(aux)
+}
+
+// Holds reports whether this recorded value is the metric that was sent: the
+// same Key and Reason, and the Value as Revenium stores it, rounded to 10
+// decimal places half away from zero. A value decoded from JSON that arrived
+// missing or null never holds anything, since Value alone cannot tell that
+// apart from an explicit zero; a value built directly in Go, with no JSON
+// decoding involved, is trusted on its exported Value.
+func (v JobOutcomeMetricValue) Holds(sent OutcomeMetric) bool {
+	stored := exactDecimal(v.exactValue, &v.Value)
+	if v.decodedFromJSON {
+		stored = exactDecimal(v.exactValue, nil)
+	}
+	return v.Key == sent.Key &&
+		sameMetricReason(sent.Reason, v.Reason) &&
+		sameOutcomeValue(&sent.Value, stored)
+}
+
 // JobOutcomeAmendmentEntry is one row of a job's outcome history: the
 // initial report, then one row per amendment. Revenium does not return
-// per-job metrics here or on JobResource.
+// per-job metrics here or on JobResource; read them with ListOutcomeMetrics.
 type JobOutcomeAmendmentEntry struct {
 	AmendmentSequence int             `json:"sequence"`
 	ExecutionStatus   ExecutionStatus `json:"executionStatus"`
@@ -218,7 +301,11 @@ type JobTimelineEvent struct {
 
 type JobTimelineResource struct {
 	Transactions []JobTimelineEvent `json:"transactions"`
-	TotalCount   int                `json:"totalCount"`
+	HasMore      bool               `json:"hasMore"`
+	Cursor       *string            `json:"cursor"`
+	// Deprecated: the API no longer sends the total. Use
+	// JobROIResource.TransactionCount, returned by GetJobROI.
+	TotalCount int `json:"totalCount"`
 }
 
 type ConversionFunnelResource struct {
@@ -250,6 +337,16 @@ type ListJobsParams struct {
 	Page            *int            `json:"page,omitempty"`
 	Size            *int            `json:"size,omitempty"`
 	Sort            string          `json:"sort,omitempty"`
+}
+
+type JobTransactionsParams struct {
+	Cursor string `json:"cursor,omitempty"`
+	Size   *int   `json:"size,omitempty"`
+}
+
+type ListOutcomeMetricsParams struct {
+	Page *int `json:"page,omitempty"`
+	Size *int `json:"size,omitempty"`
 }
 
 type ConversionFunnelParams struct {

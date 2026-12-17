@@ -103,6 +103,12 @@ func TestEvaluate_DecidesEachBreachedRuleForTheCallingPerson(t *testing.T) {
 			expect: []expectation{passes(alice), passes(bob)},
 		},
 		{
+			name: "per-person cost cap spelled in lowercase with padding is still left to the platform",
+			payload: `{"rules": [{"ruleId": 5, "metricType": " total_cost ", "threshold": 50, "currentValue": 61, "breached": true,
+				"shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER"}]}`,
+			expect: []expectation{passes(alice), passes(bob)},
+		},
+		{
 			name: "per-person rule on a non-cost metric is pooled, as on the platform",
 			payload: `{"rules": [{"ruleId": 6, "metricType": "TOKEN_COUNT", "threshold": 1000, "currentValue": 1200, "breached": true,
 				"shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER"}]}`,
@@ -176,6 +182,11 @@ func TestEvaluate_HonoursEveryFilterWithoutWideningTheRule(t *testing.T) {
 		ec.Model = name
 		return ec
 	}
+	jobType := func(name string) EvalContext {
+		ec := bob
+		ec.JobType = name
+		return ec
+	}
 
 	cases := []struct {
 		name    string
@@ -186,6 +197,17 @@ func TestEvaluate_HonoursEveryFilterWithoutWideningTheRule(t *testing.T) {
 			name:    "AGENT IS batch-bot blocks only that agent",
 			filters: `{"dimension": "PROVIDER", "operator": "IS", "value": "OPENAI"}, {"dimension": "AGENT", "operator": "IS", "value": "batch-bot"}`,
 			expect:  []expectation{blocked(agent("batch-bot"), "7", 61), passes(agent("other-bot")), passes(bob)},
+		},
+		{
+			name:    "JOB_TYPE IS nightly-report blocks only that job type",
+			filters: `{"dimension": "PROVIDER", "operator": "IS", "value": "OPENAI"}, {"dimension": "JOB_TYPE", "operator": "IS", "value": "nightly-report"}`,
+			expect: []expectation{blocked(jobType("nightly-report"), "7", 61), blocked(jobType("NIGHTLY-REPORT"), "7", 61),
+				passes(jobType("chat")), passes(alice)},
+		},
+		{
+			name:    "JOB_TYPE IS_NOT nightly-report blocks calls without a job type",
+			filters: `{"dimension": "JOB_TYPE", "operator": "IS_NOT", "value": "nightly-report"}`,
+			expect:  []expectation{blocked(alice, "7", 61), blocked(jobType("chat"), "7", 61), passes(jobType("Nightly-Report"))},
 		},
 		{
 			name:    "SUBSCRIBER IN [alice, carol] blocks only those people",

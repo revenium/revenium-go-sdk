@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	jobsBasePath     = "/profitstream/v2/api/jobs"
-	writeKeyGuidance = "job and outcome calls need a write key (rev_sk_); Revenium always refuses a metering key (rev_mk_) for them. " +
+	jobsBasePath                    = "/profitstream/v2/api/jobs"
+	jobResourceListRel              = "jobResourceList"
+	jobOutcomeMetricResourceListRel = "jobOutcomeMetricResourceList"
+	writeKeyGuidance                = "job and outcome calls need a write key (rev_sk_); Revenium always refuses a metering key (rev_mk_) for them. " +
 		"Keep the metering key in REVENIUM_METERING_API_KEY for usage records and give the job client a separate write key, for example from REVENIUM_WRITE_API_KEY"
 )
 
@@ -89,7 +91,8 @@ func (c *JobClient) Close() {
 // attempt of this same call failed in a way that may still have stored it,
 // such as a timeout or a 5xx, the job is read back once and the call
 // succeeds if Revenium holds exactly this outcome, unamended. An outcome with
-// Metrics is never confirmed that way, because Revenium does not return them.
+// Metrics is never confirmed that way, because the job read used for that
+// check does not carry the metrics.
 func (c *JobClient) ReportJobOutcome(jobID string, outcome *JobOutcome) (*JobResource, error) {
 	if outcome == nil {
 		return nil, core.NewValidationError("job outcome must not be nil", nil)
@@ -131,9 +134,10 @@ func (c *JobClient) ReportJobOutcome(jobID string, outcome *JobOutcome) (*JobRes
 // job type with resolution PER_JOB. A value for a key the job already has
 // replaces it and needs a Reason. It is retried only when Revenium answers
 // 429, because a 5xx or a lost connection can arrive after the values were
-// stored. The SDK cannot read per-job metrics back, so to resend after such
-// an error give every entry a Reason: a stored key is then replaced, never
-// counted twice.
+// stored. After such an error, once no other write to the job is running,
+// read every page of ListOutcomeMetrics: a metric was stored when the Active
+// row for its key Holds it. Resend only the missing ones. A Reason on every entry still makes a resend safe, because a stored
+// key is then replaced, never counted twice.
 func (c *JobClient) AppendOutcomeMetrics(jobID string, metrics []OutcomeMetric) error {
 	if jobID == "" {
 		return core.NewValidationError("job ID must not be empty", nil)
@@ -148,6 +152,37 @@ func (c *JobClient) AppendOutcomeMetrics(jobID string, metrics []OutcomeMetric) 
 	return c.doWriteNotSafeToRepeat(func() error {
 		return c.doRequestWithBody(http.MethodPost, path, nil, metrics, nil)
 	})
+}
+
+// ListOutcomeMetrics reads one page of the metric values recorded for a job,
+// ordered by the time Revenium recorded each value. A value that was later
+// replaced stays listed with Active false, so use Active to find the current
+// value of a key. Page starts at zero, Size goes up to 100, and the returned
+// Page carries TotalPages for reading the rest.
+func (c *JobClient) ListOutcomeMetrics(jobID string, params *ListOutcomeMetricsParams) (*PagedResponse[JobOutcomeMetricValue], error) {
+	if jobID == "" {
+		return nil, core.NewValidationError("job ID must not be empty", nil)
+	}
+
+	query := url.Values{}
+	if params != nil {
+		if params.Page != nil {
+			query.Set("page", strconv.Itoa(*params.Page))
+		}
+		if params.Size != nil {
+			query.Set("size", strconv.Itoa(*params.Size))
+		}
+	}
+
+	path := outcomePath(jobID) + "/metrics"
+	var raw json.RawMessage
+	err := c.doReadSafeToRepeat(func() error {
+		return c.doRequest(http.MethodGet, path, query, &raw)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return normalizePagedResponse[JobOutcomeMetricValue](raw, jobOutcomeMetricResourceListRel)
 }
 
 func (c *JobClient) ListJobs(params *ListJobsParams) (*PagedResponse[JobResource], error) {
@@ -186,7 +221,7 @@ func (c *JobClient) ListJobs(params *ListJobsParams) (*PagedResponse[JobResource
 	if err != nil {
 		return nil, err
 	}
-	return normalizePagedResponse[JobResource](raw)
+	return normalizePagedResponse[JobResource](raw, jobResourceListRel)
 }
 
 func (c *JobClient) GetJob(jobID string) (*JobResource, error) {
@@ -234,14 +269,78 @@ func (c *JobClient) GetJobROI(jobID string) (*JobROIResource, error) {
 }
 
 func (c *JobClient) GetJobTransactions(jobID string) (*JobTimelineResource, error) {
+	transactions := []JobTimelineEvent{}
+	params := &JobTransactionsParams{}
+	requestedCursors := map[string]bool{}
+	for {
+		page, err := c.GetJobTransactionsPage(jobID, params)
+		if err != nil {
+			return nil, err
+		}
+		transactions = append(transactions, page.Transactions...)
+		if !page.HasMore {
+			return &JobTimelineResource{Transactions: transactions, TotalCount: len(transactions)}, nil
+		}
+		next, err := nextTransactionsCursor(jobID, requestedCursors, page.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		requestedCursors[next] = true
+		params.Cursor = next
+	}
+}
+
+func nextTransactionsCursor(jobID string, requestedCursors map[string]bool, next *string) (string, error) {
+	if next == nil || *next == "" || requestedCursors[*next] {
+		return "", core.NewMeteringError(fmt.Sprintf("job %s transactions: the API announced more pages without a new cursor", jobID), nil)
+	}
+	return *next, nil
+}
+
+func (c *JobClient) GetJobTransactionsPage(jobID string, params *JobTransactionsParams) (*JobTimelineResource, error) {
 	if jobID == "" {
 		return nil, core.NewValidationError("job ID must not be empty", nil)
+	}
+
+	query := url.Values{}
+	if params != nil {
+		if params.Cursor != "" {
+			query.Set("cursor", params.Cursor)
+		}
+		if params.Size != nil {
+			query.Set("size", strconv.Itoa(*params.Size))
+		}
 	}
 
 	path := fmt.Sprintf("%s/%s/transactions", jobsBasePath, url.PathEscape(jobID))
 	var result JobTimelineResource
 	err := c.doReadSafeToRepeat(func() error {
-		return c.doRequest(http.MethodGet, path, nil, &result)
+		var raw json.RawMessage
+		if err := c.doRequest(http.MethodGet, path, query, &raw); err != nil {
+			return err
+		}
+		if isAbsentJSON(raw) {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
+		}
+		var shape struct {
+			Transactions json.RawMessage `json:"transactions"`
+		}
+		if err := json.Unmarshal(raw, &shape); err != nil {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: failed to parse page", jobID), err)
+		}
+		if isAbsentJSON(shape.Transactions) {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
+		}
+		// A page decoded into result directly would let a type error on a
+		// later field leave the fields json.Unmarshal already set behind,
+		// and a retry that omits one of those fields would then keep the
+		// stale value from the failed attempt instead of its own zero value.
+		var page JobTimelineResource
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return core.NewMeteringError(fmt.Sprintf("job %s transactions: failed to parse page", jobID), err)
+		}
+		result = page
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -425,7 +524,7 @@ func (c *JobClient) executeAndParse(req *http.Request, out interface{}) error {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		revErr := resilience.ResponseError("job", resp.StatusCode, resp.Header, body)
@@ -436,6 +535,10 @@ func (c *JobClient) executeAndParse(req *http.Request, out interface{}) error {
 			revErr = revErr.WithDetails("responseBody", string(body))
 		}
 		return revErr
+	}
+
+	if readErr != nil {
+		return core.NewNetworkError("failed to read job API response", readErr)
 	}
 
 	if out != nil && len(body) > 0 {
@@ -466,29 +569,32 @@ func isUnprocessableError(err error) bool {
 	return errors.As(err, &revErr) && revErr.StatusCode == http.StatusUnprocessableEntity
 }
 
-type halPagedResponse[T any] struct {
-	Embedded struct {
-		JobResourceList []T `json:"jobResourceList"`
-	} `json:"_embedded"`
-	Page PageInfo `json:"page"`
+type pagedEnvelope struct {
+	Content  json.RawMessage            `json:"content"`
+	Embedded map[string]json.RawMessage `json:"_embedded"`
+	Page     PageInfo                   `json:"page"`
 }
 
-func normalizePagedResponse[T any](raw json.RawMessage) (*PagedResponse[T], error) {
-	var standard PagedResponse[T]
-	if err := json.Unmarshal(raw, &standard); err == nil && standard.Content != nil {
-		return &standard, nil
+func normalizePagedResponse[T any](raw json.RawMessage, embeddedRel string) (*PagedResponse[T], error) {
+	var envelope *pagedEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope == nil {
+		return nil, core.NewMeteringError("failed to parse job API page", err)
 	}
 
-	var hal halPagedResponse[T]
-	if err := json.Unmarshal(raw, &hal); err == nil && hal.Embedded.JobResourceList != nil {
-		return &PagedResponse[T]{
-			Content: hal.Embedded.JobResourceList,
-			Page:    hal.Page,
-		}, nil
+	items := envelope.Content
+	if isAbsentJSON(items) {
+		items = envelope.Embedded[embeddedRel]
 	}
 
-	return &PagedResponse[T]{
-		Content: []T{},
-		Page:    PageInfo{},
-	}, nil
+	content := []T{}
+	if !isAbsentJSON(items) {
+		if err := json.Unmarshal(items, &content); err != nil {
+			return nil, core.NewMeteringError("failed to parse job API page content", err)
+		}
+	}
+	return &PagedResponse[T]{Content: content, Page: envelope.Page}, nil
+}
+
+func isAbsentJSON(raw json.RawMessage) bool {
+	return raw == nil || string(raw) == "null"
 }

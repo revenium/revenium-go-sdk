@@ -26,7 +26,7 @@ func engineWithBlockingRule(t *testing.T, dimension, value string, rc core.Reven
 
 func clearDefaultEnv(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{core.EnvOrganizationName, core.EnvOrgID, core.EnvProductName, core.EnvProductID, core.EnvCredentialAlias} {
+	for _, name := range []string{core.EnvOrganizationName, core.EnvOrgID, core.EnvProductName, core.EnvProductID, core.EnvCredentialAlias, core.EnvAgenticJobType} {
 		t.Setenv(name, "")
 	}
 }
@@ -44,6 +44,26 @@ func TestCheck_ARuleOnTheDefaultOrganizationBlocksCallsThatNameNone(t *testing.T
 	assert.True(t, isBlocked(engine.Check(NewEvalContext(context.Background(), "gpt-4.1-nano", "OPENAI"))))
 	other := core.WithUsageMetadata(context.Background(), map[string]interface{}{"organizationName": "globex"})
 	assert.NoError(t, engine.Check(NewEvalContext(other, "gpt-4.1-nano", "OPENAI")), "the call's own organization wins")
+}
+
+func TestCheck_ARuleOnTheEnvironmentJobTypeBlocksCallsThatNameNone(t *testing.T) {
+	clearDefaultEnv(t)
+	t.Setenv(core.EnvAgenticJobType, "nightly-report")
+	engine := engineWithBlockingRule(t, "JOB_TYPE", "nightly-report", core.ReveniumConfig{})
+
+	assert.True(t, isBlocked(engine.Check(NewEvalContext(context.Background(), "gpt-4.1-nano", "OPENAI"))))
+	other := core.WithUsageMetadata(context.Background(), map[string]interface{}{"agenticJobType": "chat"})
+	assert.NoError(t, engine.Check(NewEvalContext(other, "gpt-4.1-nano", "OPENAI")), "the call's own job type wins")
+}
+
+func TestCheck_TheEnvironmentJobTypeDoesNotCountForACallWhoseJobTypeComesFromTheAnswer(t *testing.T) {
+	clearDefaultEnv(t)
+	t.Setenv(core.EnvAgenticJobType, "nightly-report")
+	engine := engineWithBlockingRule(t, "JOB_TYPE", "nightly-report", core.ReveniumConfig{})
+
+	assert.NoError(t, engine.Check(NewEvalContext(context.Background(), "gpt-4.1-nano", "OPENAI").JobTypeKnownOnlyAfterAnswer()))
+	named := core.WithUsageMetadata(context.Background(), map[string]interface{}{"agenticJobType": "nightly-report"})
+	assert.True(t, isBlocked(engine.Check(NewEvalContext(named, "gpt-4.1-nano", "OPENAI").JobTypeKnownOnlyAfterAnswer())), "a job type the call names still counts")
 }
 
 func TestCheck_ARuleOnTheConfiguredProductBlocksCallsThatNameNone(t *testing.T) {
