@@ -323,12 +323,12 @@ func (c *JobClient) GetJobTransactionsPage(jobID string, params *JobTransactions
 			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
 		}
 		var shape struct {
-			Transactions *[]JobTimelineEvent `json:"transactions"`
+			Transactions json.RawMessage `json:"transactions"`
 		}
 		if err := json.Unmarshal(raw, &shape); err != nil {
 			return core.NewMeteringError(fmt.Sprintf("job %s transactions: failed to parse page", jobID), err)
 		}
-		if shape.Transactions == nil {
+		if isAbsentJSON(shape.Transactions) {
 			return core.NewMeteringError(fmt.Sprintf("job %s transactions: the API answered with no page", jobID), nil)
 		}
 		// A page decoded into result directly would let a type error on a
