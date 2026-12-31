@@ -6,7 +6,8 @@
 //
 //  1. LIVE_WIRING_AGAINST_DEV — real GET against
 //     {DEV_API_BASE_URL}/profitstream/v2/api/ai/enforcement-rules/{DEV_TEAM_ID}
-//     with x-api-key, confirms URL + header + response parse.
+//     with x-api-key, made by the engine through a recording proxy; fails
+//     unless dev answers 200 or 204 within the rule fetch timeout.
 //  2. EXCEPTION_CONTRACT_BLOCK — synthetic BLOCK rule → Check returns
 //     *ErrCostLimitExceeded with expected structured fields.
 //  3. EXCEPTION_CONTRACT_SHADOW_MODE — same BLOCK rule with shadowMode=true
@@ -33,6 +34,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,19 +109,45 @@ func phase1LiveWiring() (string, error) {
 		return "skipped — set DEV_API_BASE_URL/DEV_API_KEY/DEV_TEAM_ID in ~/revenium/.env", nil
 	}
 
-	e := enforcement.Start(baseURL, apiKey, teamID)
+	upstream, err := url.Parse(core.RulesAddress(baseURL))
+	if err != nil {
+		return "", fmt.Errorf("parse base URL %s: %w", baseURL, err)
+	}
+	devStatus := make(chan int, 1)
+	proxy := httptest.NewServer(&httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) },
+		ModifyResponse: func(resp *http.Response) error {
+			select {
+			case devStatus <- resp.StatusCode:
+			default:
+			}
+			return nil
+		},
+	})
+	defer proxy.Close()
+
+	e := enforcement.Start(proxy.URL, apiKey, teamID)
 	if e == nil {
 		return "", fmt.Errorf("Start returned nil engine against %s", baseURL)
 	}
 
-	// Check must be callable without error — the request passed, even if
-	// the server returned 204 (empty ruleset).
+	select {
+	case status := <-devStatus:
+		if status != http.StatusOK && status != http.StatusNoContent {
+			return "", fmt.Errorf("rule fetch against %s answered %d", baseURL, status)
+		}
+	case <-time.After(liveFetchDeadline):
+		return "", fmt.Errorf("rule fetch against %s did not answer within %s", baseURL, liveFetchDeadline)
+	}
+
 	if err := e.Check(enforcement.EvalContext{SubscriberID: os.Getenv("DEV_USER_EMAIL")}); err != nil {
 		return "", fmt.Errorf("Check returned unexpected error: %w", err)
 	}
 
 	return fmt.Sprintf("baseURL=%s teamID=%s — fetch succeeded, engine healthy", baseURL, teamID), nil
 }
+
+const liveFetchDeadline = 15 * time.Second
 
 // Phase 2 — synthetic BLOCK rule must throw structured error.
 func phase2BlockContract() (string, error) {

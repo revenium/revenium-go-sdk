@@ -1,61 +1,258 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, such as 1.4.0. Every module is tagged at it only after the malware scan passes"
+        required: true
+        type: string
+      inject_eicar:
+        description: "Add the harmless EICAR anti-virus test file to the scanned archive; the scan must then fail and nothing is tagged"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/ci/changelog-version.sh
+      - scripts/ci/check-core-requirement.sh
+      - scripts/ci/push-release-tags.sh
+      - scripts/ci/release-modules.sh
+      - scripts/ci/release-notes.sh
+      - scripts/ci/require-scanned-archive.sh
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  release:
+  build:
+    name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+      lockfiles: ${{ steps.lockfiles.outputs.lockfiles }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Validate tag format
+      - name: Resolve the version and the commit to release
+        id: release
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid tag format: $TAG (expected vX.Y.Z)"
+          version="${REQUESTED_VERSION#v}"
+          version="${version:-$(scripts/ci/changelog-version.sh)}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$version' is not X.Y.Z"
+            exit 1
+          fi
+          printf 'version=%s\nsha=%s\n' "$version" "$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+      - name: Require a dispatch from main for a version that has no tag yet
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are dispatched from main, not $GITHUB_REF"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::Tag v$VERSION already exists"
             exit 1
           fi
 
-      - name: Every provider go.mod requires the core version being tagged
-        run: CORE_RELEASE_VERSION="${GITHUB_REF#refs/tags/}" scripts/ci/check-core-requirement.sh
+      - name: Require release notes for the version in CHANGELOG.md
+        run: scripts/ci/release-notes.sh "${{ steps.release.outputs.version }}" >/dev/null
+
+      - name: Every provider go.mod requires the core version being released
+        run: CORE_RELEASE_VERSION="v${{ steps.release.outputs.version }}" scripts/ci/check-core-requirement.sh
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
+          cache: false
 
       - name: Run tests
         run: make test-all
 
-      - name: Extract changelog
-        id: changelog
+      - name: Archive the source tree every module tag will point at
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          SHA: ${{ steps.release.outputs.sha }}
+          INJECT_EICAR: ${{ inputs.inject_eicar }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          CHANGELOG=$(awk "/^## \[${VERSION}\]/{found=1; next} /^## \[/{if(found) exit} found{print}" CHANGELOG.md)
-          echo "body<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$CHANGELOG" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          extra_files=()
+          if [ "$INJECT_EICAR" = true ]; then
+            printf '%s%s%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-' 'TEST-FILE!$' 'H+H*' >"$RUNNER_TEMP/eicar.com"
+            extra_files=(--add-file="$RUNNER_TEMP/eicar.com")
+          fi
+          printf '* -export-ignore -export-subst\n' >>"$(git rev-parse --git-path info/attributes)"
+          mkdir release
+          git archive --format=tar.gz --prefix=revenium-go-sdk/ "${extra_files[@]}" \
+            -o "release/revenium-go-sdk-v$VERSION.tar.gz" "$SHA"
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: List the go.mod of every module that gets a tag
+        id: lockfiles
+        run: |
+          {
+            echo 'lockfiles<<END_OF_LOCKFILES'
+            scripts/ci/release-modules.sh | sed 's|$|/go.mod|'
+            echo 'END_OF_LOCKFILES'
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          body: ${{ steps.changelog.outputs.body }}
-          generate_release_notes: false
+          name: release
+          path: release/
+          if-no-files-found: error
 
-  context7-refresh:
-    needs: release
-    continue-on-error: true
-    uses: revenium/revenium-cli-node-internal/.github/workflows/context7-refresh.yml@main
-    with:
-      library-id: ${{ vars.CONTEXT7_LIBRARY_ID }}
-      source: go-middleware-release
-    secrets: inherit
+  scan:
+    name: Malware scan
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      scanner-outcome: ${{ steps.malware-scan.outcome }}
+    steps:
+      - name: Check out the go.mod files of the commit that was archived
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Scan the archive and the dependency list of every module
+        id: malware-scan
+        continue-on-error: ${{ inputs.inject_eicar == true }}
+        uses: revenium/.github/malware-scan@7b8734628c84f5c501f202969bf20d47de1886db
+        with:
+          path: release
+          lockfiles: ${{ needs.build.outputs.lockfiles }}
+
+  eicar-refused:
+    name: Require the scan to refuse the EICAR test file
+    needs: scan
+    if: ${{ !cancelled() && inputs.inject_eicar }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the scanner to have failed on the EICAR test file
+        env:
+          SCANNER_OUTCOME: ${{ needs.scan.outputs.scanner-outcome }}
+        run: |
+          if [ "$SCANNER_OUTCOME" != failure ]; then
+            echo "::error::The malware scan ended with '$SCANNER_OUTCOME' instead of failing on the EICAR test file, so it would let a threat through"
+            exit 1
+          fi
+
+      - name: Download the scan report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: malware-scan-report
+          path: ${{ runner.temp }}/scan-report
+
+      - name: Require ClamAV to have reported the EICAR test file
+        run: |
+          if ! jq -e '.clamav.result == "threat" and any(.clamav.findings[]; .signature | ascii_downcase | contains("eicar"))' \
+            "$RUNNER_TEMP/scan-report/report.json" >/dev/null; then
+            echo "::error::The malware scan did not report the EICAR test file, so it would let a threat through"
+            exit 1
+          fi
+
+  tag:
+    name: Tag every module
+    needs: [build, scan]
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.inject_eicar
+      && github.repository == 'revenium/revenium-go-sdk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: go-release
+    steps:
+      - name: Check out the scanned commit with the key allowed to create release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.GO_SDK_TAG_DEPLOY_KEY }}
+
+      - name: Require the scanned commit to be on main
+        env:
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Commit $SHA is not on main"
+            exit 1
+          fi
+
+      - name: Download the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Download the scan report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: malware-scan-report
+          path: ${{ runner.temp }}/scan-report
+
+      - name: Require the archive to be the one the clean scan report lists
+        run: scripts/ci/require-scanned-archive.sh "$RUNNER_TEMP/scan-report/report.json" "$RUNNER_TEMP/release"
+
+      - name: Tag every module and the repository root in one atomic push
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: scripts/ci/push-release-tags.sh "${{ needs.build.outputs.version }}" "${{ needs.build.outputs.sha }}"
+
+  release:
+    name: Create the GitHub release with the scan report
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the release notes of the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the scan report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: malware-scan-report
+          path: ${{ runner.temp }}/scan-report
+
+      - name: Create the release with the scan report attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          scripts/ci/release-notes.sh "$VERSION" >"$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$RUNNER_TEMP/scan-report/report.json" --verify-tag \
+            --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

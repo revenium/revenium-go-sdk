@@ -1,9 +1,11 @@
 package enforcement
 
 import (
+	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,4 +100,31 @@ func TestPoller_RefreshesAtTheConfiguredInterval(t *testing.T) {
 	defer p.stop()
 
 	assert.Eventually(t, func() bool { return rules.Fetches("team-1") >= 4 }, 2*time.Second, 5*time.Millisecond)
+}
+
+type panicOnceTransport struct {
+	next     http.RoundTripper
+	panicked atomic.Bool
+}
+
+func (t *panicOnceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.panicked.CompareAndSwap(false, true) {
+		panic("rule fetch transport failure")
+	}
+	return t.next.RoundTrip(r)
+}
+
+func TestPoller_KeepsPollingAfterTheFirstRuleFetchPanics(t *testing.T) {
+	rules := testutil.NewMockRulesServer()
+	defer rules.Close()
+	rules.SetPayload("team-1", `{"rules": []}`)
+
+	p := newPoller(engineKey{baseURL: rules.URL(), apiKey: "key", teamID: "team-1"})
+	p.client.Transport = &panicOnceTransport{next: p.client.Transport}
+	p.interval = -maxJitter
+	p.boot()
+	defer p.stop()
+
+	assert.Eventually(t, func() bool { return rules.Fetches("team-1") >= 1 }, 2*time.Second, 5*time.Millisecond,
+		"a panic in the first rule fetch must not end the poll")
 }

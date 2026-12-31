@@ -89,6 +89,7 @@ func NewReveniumFal(cfg *Config) (*ReveniumFal, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	cfg.applyDefaultAddresses()
 
 	falClient, err := NewFalClient(cfg)
 	if err != nil {

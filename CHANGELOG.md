@@ -7,6 +7,138 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-31
+
+### Added
+
+- **Jobs**: `JobClient.GetJobOutcomeTimeline(jobID)` reads a job's whole outcome timeline as
+  `[]JobOutcomeTimelineEntry`, with no paging: every value recorded for the job in time order, including values that
+  were later replaced (`Superseded` true), followed by `expected_value` and `time_saved_minutes` where Revenium
+  can derive them (`Derived` true, with a `Formula` carrying its `Expression`, `Inputs` and `BaselineVersion`). A job with no
+  recorded values returns an empty slice; an answer with an empty or `null` body returns a `MeteringError` naming the job
+
+### Changed
+
+- **Enforcement**: the first call after `Initialize()` or a standalone constructor is checked against the
+  cost-control rules only when Revenium answers the first rule fetch within 0.75 seconds; calls made before a slower
+  fetch completes pass
+
+### Fixed
+
+- **LiteLLM**: a chat answer that LiteLLM served from its own cache, streamed or not, was recorded like a new paid
+  call, so spend could read too high. When the reply has the `x-litellm-cache-key` header, the answer is now recorded at
+  0 dollars with the token counts the SDK read (`billingSkipped`, no cost). A plain call that fails, or a stream that
+  does not open, is recorded as before. A `totalCost` or token cost you set in the usage metadata is not sent for the
+  answers recorded at 0 dollars; set `billingSkipped` to `false` to keep it. Answers recorded under your own
+  `transactionId` or `idempotencyKey`, streams your app closes early included, are recorded as before. Cached embeddings
+  are not covered and are recorded as before, so they can still show at full price. The README lists the other limits.
+  Rows already stored are not corrected
+- **OpenAI**: a chat or legacy text completion that a LiteLLM proxy serves through OpenAI's Responses API was recorded
+  without the 12-hour part of its prompt cache write when the call was made with the OpenAI client. Plain and streamed
+  chat and legacy text completion calls that record a cache write now send it as `cacheCreation12hTokenCount` when the
+  reply reports a JSON integer from 0 up to the write in
+  `prompt_tokens_details.cache_creation_token_details.ephemeral_12h_input_tokens`. OpenAI's own chat replies do not
+  carry it. This entry changes no other count, and earlier records are not corrected
+- **LiteLLM**: a token count such as `1000.5`, `"1000"` or `true` is left out and no longer fails a plain chat or
+  embeddings call, or drops a chunk of a streamed chat. `1000.0` and `1e3` are read as 1000. In most cases the other
+  counts are recorded as sent; a figure that depends on the bad one, such as the input count, can differ. No provider
+  or proxy is known to send such a count
+- **LiteLLM**: records of chat calls, streamed or not, carry the part of an OpenAI cache write kept for 12 hours
+  (`cacheCreation12hTokenCount`), 0 included, when the usage reports it as a JSON integer beside an
+  OpenAI-shaped write (`prompt_tokens_details.cache_write_tokens`, with no top-level `cache_creation_input_tokens`).
+  LiteLLM 1.115.1 does so for chat calls it sends to OpenAI's Responses API. A count that is negative or larger than the
+  write, or reported when nothing was written, is not sent. A record that gains this count keeps the cost LiteLLM
+  reported, if it carried one
+- **OpenAI**: a 12-hour cache write count that is negative, larger than the cache write, or reported when nothing was
+  written is no longer sent on Responses API records
+- **LiteLLM**: since 1.1.8, when the usage of a call (Claude models aside) reported tokens written to the prompt cache,
+  `inputTokenCount` still held those tokens although `cacheCreationTokenCount` reported them too. Calls that Revenium
+  priced from these counts could read too expensive. `inputTokenCount` now leaves the written tokens out, streamed or
+  not, so input-token limits and alerts count fewer tokens for these calls. Cache reads stay in it, as before. This
+  applies to calls recorded under provider `OpenAI` or `Azure`, and to calls recorded under any other provider except
+  `AWS Bedrock` when the usage reports the write in `prompt_tokens_details.cache_write_tokens` and not in a top-level
+  `cache_creation_input_tokens`. All other calls, and every call recorded under a model name that contains `claude`,
+  are unchanged. When the write count is larger than the prompt count, `inputTokenCount` is left as reported. Rows
+  already stored are not corrected
+- **Anthropic on Bedrock**: every Claude call through Bedrock loaded the AWS settings again and opened a new
+  connection. Calls from one client now load the settings once and reuse connections. AWS settings changed on the
+  client's config still apply to the next call. When the credentials cannot be read, or AWS refuses them, the next
+  call loads them again. If another tool rewrites the shared credentials file, the old keys stay in use until AWS
+  refuses them, so calls can fail before the new keys are read; the SDK does not retry a refused call for this.
+  Credentials that AWS refreshes itself, such as a role's, are not affected
+- **Perplexity, Runway, fal**: clients built with `NewReveniumPerplexity`, `NewReveniumRunway` or `NewReveniumFal`
+  and no provider address now call the provider's default address (Runway also sends its default version); the
+  provider address environment variables still apply only to `Initialize()`. A `NewReveniumPerplexity` client with no
+  `PerplexityBaseURL` no longer follows `OPENAI_BASE_URL`; set `PerplexityBaseURL` to keep sending its calls through a
+  gateway
+- **Google**: answers that finished with `MALFORMED_RESPONSE`, on either backend, or with `ESCALATION`,
+  `MISSING_THOUGHT_SIGNATURE` or `PUP_LIMITED_DISABLED`, which only Vertex AI returns, were recorded with stop reason
+  `END` and wrote an `Unknown finishReason` warning on every such call; they are now recorded as `ERROR` without the
+  warning
+- **Google**: the README presented Veo (`GenerateVideo`, `GenerateVideoFromSource`) as available on both Google
+  backends, but genai v1.78.0 and later refuse it on the Gemini API before sending any request. The README now says
+  Veo runs on Vertex AI. A refused call returns genai's error and is not recorded, as `GenerateImage()` on the Gemini
+  API already was. A Veo operation already started on the Gemini API is still recorded when polled. Calls through
+  genai's Interactions API are not recorded
+- **Enforcement**: with `REVENIUM_TEAM_ID` set, `Initialize()` and every standalone constructor waited for the
+  first cost-control rule fetch, so a Go app took 10 seconds to start when Revenium was unreachable. The first fetch
+  now runs in the background and the constructor waits for it at most 0.75 seconds, counted from the first client
+  created with the same credentials since the last one was closed, so later clients with those credentials do not
+  wait again; the limit applies to each set of credentials. When Revenium answers within that window the first call
+  is checked against the rules as before; otherwise calls pass until the fetch completes and its rules apply as soon
+  as it does, without waiting for the next poll
+- **Enforcement**: a cost limit rule in observation mode (`shadowMode`, `WARN_ONLY` or `THROTTLE`) that was over its
+  limit wrote a `WARN` line on every AI call, flooding the logs of a busy service. The line is now written once when
+  the rule is found over its limit and then at most once per rules refresh (about every 30 seconds by default, set by
+  `REVENIUM_CB_POLL_INTERVAL_SECONDS`) while it stays over, whoever makes the call. For a per-person cap the line
+  carries the values of the first caller found over the limit after each refresh. A rule that goes back under its
+  limit and breaches again is logged again. The same applies to a department budget in observation mode. The text
+  and fields of each line are unchanged, and which calls are blocked does not change
+- **Enforcement**: a call blocked by a per-person budget reported the rule's configured limit in
+  `ErrCostLimitExceeded.Threshold` and in its message instead of the caller's own limit, so a person blocked by a
+  budget that counts only their own numbers was told their limit was `$0`. `Threshold` now carries the caller's own
+  limit when Revenium publishes one, from their `groupBreakdown` row or from their department budget candidate. When
+  a budget that counts only each person's own numbers has no published limit for the caller, the new
+  `ErrCostLimitExceeded.ThresholdUnknown` is `true` and the message leaves the limit out
+  (`cost limit exceeded: $150.00 MONTHLY reached (rule 42)`); a published limit of 0 is still reported as 0. A
+  department budget block through a rule missing from the payload, which used to report a `Threshold` of 0, follows
+  the same contract. Which calls are blocked does not change, and every other block without a published own limit
+  keeps its `Threshold` and its message
+- **LiteLLM**: calls through proxies that pass Anthropic's `cache_read_input_tokens` without
+  `prompt_tokens_details.cached_tokens` were metered with `cacheReadTokenCount` 0, and Claude input was billed as
+  if nothing came from the cache. The field is now read for every model on both the completion and the streaming
+  paths; only Claude input is netted of the cache. When both fields arrive a single value is reported, never their
+  sum, and usage carrying only `cached_tokens` is unchanged
+- **Enforcement**: one cost limit that the SDK could not read, such as a threshold of `"lots"`, failed the whole rules
+  answer, so five minutes later no limit applied, and an answer that was only `null` cleared every loaded limit without
+  a message. An unreadable limit is now skipped with one warning that gives its id and name when they can be read (a
+  name holding an email address is withheld), and the limits the SDK can read still apply; a `200` answer with no list
+  of rules is a failed refresh, logged at `ERROR`, so loaded limits stay in force until they are five minutes old. A
+  limit amount sent as decimal text, such as `"100"`, is read like the number. A limit with an unknown action, with no
+  action, or with a filter the SDK cannot check is warned about once when it is loaded, instead of only once it was
+  over its limit (unknown action or no action) or never (such a filter). An unknown action refuses no calls; no action
+  or an uncheckable filter refuses a call only when Revenium names the limit as blocking that person. A department
+  limit with no action or such a filter gets no warning, and a limit in shadow mode, or one that is `WARN_ONLY` or
+  `THROTTLE`, gets none of these three. Skipping lets some calls through sooner than before: a call that only the
+  unreadable limit would refuse passes from that refresh. So does a call that no limit outside the department limits
+  refuses, by a person for whom the department block names the unreadable limit and Revenium lists no department
+  limits, although another department limit may also cover them; where Revenium does list them, the next one that
+  covers the call decides. So does, when the unreadable limit's id cannot be read either, a call refused only by a
+  department block or listed limit that names a limit missing from the answer. A limit that arrives without its id or
+  its `breached` flag, or with either set to `null`, is now skipped the same way. A call that was refused only because
+  of such a limit now passes, unless it was one of several department limits Revenium lists for the caller: it is then
+  passed over and the next one that covers the call decides, which can also refuse a call that passed before. When its
+  id cannot be read, a department block or listed department limit that names a limit missing from the answer is passed
+  over too. When a skipped limit and a readable one share an id, the readable one is used for that id
+
+### Security
+
+- **Releases**: the module tags of a release are now created by the release workflow, and only after a malware scan
+  of the exact commit they point at has passed. ClamAV, with definitions updated in the same run, scans the source of
+  every module, and OSV-Scanner checks each module's `go.mod` for packages reported as malicious. A threat, a scanner
+  that crashes or definitions that cannot be updated stop the release before anything is tagged. The scan report, with
+  the checksum of what was scanned, the tool versions and the definitions date, is attached to each GitHub release
+
 ## [1.3.1] - 2026-12-17
 
 ### Fixed
@@ -890,10 +1022,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **LiteLLM**: proxied calls were metered with `cacheCreationTokenCount` 0, and cache counts carried on
-  usage chunks whose prompt and completion counts were 0 were dropped on the streaming path; both
-  Anthropic-native (`cache_creation_input_tokens`, `cache_read_input_tokens`) and OpenAI-shaped
-  (`prompt_tokens_details.cached_tokens`) fields are now read
+- **LiteLLM**: proxied calls were metered with `cacheCreationTokenCount` 0; it is now read from the
+  Anthropic-native `cache_creation_input_tokens` and from `prompt_tokens_details.cache_creation_tokens` or
+  `cache_write_tokens`. On the streaming path, cache counts carried on usage chunks whose prompt and completion
+  counts were 0, `prompt_tokens_details.cached_tokens` included, were dropped and are now captured
 - **Anthropic on Bedrock**: the default `CreateMessage` path (InvokeModel) read only `input_tokens` and
   `output_tokens`, so cache creation and cache read tokens were never metered; `CreateMessageConverse`
   already reported them. The non-streaming InvokeModel path now extracts both. Streaming Bedrock usage
@@ -1119,6 +1251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-module layout** so consumers pull only the providers they need
 - **CI/CD pipeline** with GitHub Actions for automated testing across all modules
 
+[1.3.2]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.2
 [1.3.1]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.1
 [1.3.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/revenium/revenium-go-sdk/releases/tag/v1.2.0

@@ -27,22 +27,31 @@ func evaluate(rs ruleSet, ec EvalContext) error {
 		if r.isDepartmentRule() || !r.covers(ec) {
 			continue
 		}
-		currentValue, breached := r.breachFor(ec)
+		balance, breached := r.breachFor(ec)
 		if !breached {
 			continue
 		}
 		if r.isObservationOnly() {
-			core.Warn("enforcement: cost limit rule breached (observation only) — rule=%d name=%q action=%s shadowMode=%v threshold=%.4f currentValue=%.4f",
-				r.RuleID, r.Name, r.Action, r.ShadowMode, r.Threshold, currentValue)
+			rs.warnObservationOnlyBreachOnce(r, balance)
 			continue
 		}
 		if r.normalizedAction() == ActionBlock {
-			return r.costLimitError(currentValue, ec)
+			return r.costLimitError(balance, ec)
 		}
-		core.Warn("enforcement: cost limit rule breached but its action is not recognized, leaving enforcement to the platform — rule=%d name=%q action=%q threshold=%.4f currentValue=%.4f",
-			r.RuleID, r.Name, r.Action, r.Threshold, currentValue)
 	}
 	return nil
+}
+
+func (rs ruleSet) warnObservationOnlyBreachOnce(r *Rule, balance callerBalance) {
+	if rs.claimWarning(observationOnlyBreachKey{r.RuleID}) {
+		core.Warn("enforcement: cost limit rule breached (observation only) — rule=%d name=%q action=%s shadowMode=%v threshold=%s currentValue=%.4f",
+			r.RuleID, r.Name, r.Action, r.ShadowMode, r.limitLabel(balance.ownLimit), balance.value)
+	}
+}
+
+type callerBalance struct {
+	value    float64
+	ownLimit *float64
 }
 
 // breachFor reports whether the rule is breached for this caller and the
@@ -50,21 +59,21 @@ func evaluate(rs ruleSet, ec EvalContext) error {
 // caller's own breakdown entry; when the payload carries no breakdown for
 // a cost cap the SDK cannot tell whose balance is over, so it leaves the
 // decision to the platform rather than block everyone.
-func (r *Rule) breachFor(ec EvalContext) (float64, bool) {
+func (r *Rule) breachFor(ec EvalContext) (callerBalance, bool) {
 	if !r.groupedBy(DimensionSubscriber) {
-		return r.CurrentValue, r.Breached
+		return callerBalance{value: r.CurrentValue}, r.Breached
 	}
 	if len(r.GroupBreakdown) > 0 {
 		entry := r.groupEntryFor(ec)
 		if entry == nil || !entry.Breached {
-			return 0, false
+			return callerBalance{}, false
 		}
-		return entry.CurrentValue, true
+		return callerBalance{value: entry.CurrentValue, ownLimit: entry.Limit}, true
 	}
 	if r.expectsGroupBreakdown() {
-		return 0, false
+		return callerBalance{}, false
 	}
-	return r.CurrentValue, r.Breached
+	return callerBalance{value: r.CurrentValue}, r.Breached
 }
 
 func (r *Rule) groupEntryFor(ec EvalContext) *GroupEntry {
@@ -84,23 +93,28 @@ func (r *Rule) groupEntryFor(ec EvalContext) *GroupEntry {
 // departments it has already found over budget. When the server also lists
 // the caller's candidate caps, the first one covering this call decides
 // instead; a single slot cannot say whether a second, covering cap is hidden
-// behind it, so it is never narrowed to the call.
+// behind it, so it is never narrowed to the call. A rule the SDK skipped as
+// unreadable is not a missing rule. A skipped limit whose id could not be read
+// may be any absent rule, so while one is present no missing rule blocks.
 func (rs ruleSet) departmentBlock(ec EvalContext) error {
 	email := normalizeEmail(ec.SubscriberEmail)
 	if candidates, listed := rs.departmentCandidates[email]; listed {
 		return rs.departmentCandidateVerdict(candidates, ec)
 	}
 	ruleID, blocked := rs.departmentBlocks[email]
-	if !blocked {
+	if !blocked || rs.skippedRule(ruleID) {
 		return nil
 	}
 	balance, hasBalance := rs.departmentBalances[email]
-	return rs.departmentBudgetVerdict(ruleID, balance, hasBalance, ec)
+	return rs.departmentBudgetVerdict(departmentCandidate{ruleID: ruleID, balance: balance, hasBalance: hasBalance}, ec)
 }
 
 func (rs ruleSet) departmentCandidateVerdict(candidates []departmentCandidate, ec EvalContext) error {
 	call := ec.caseFolded()
 	for _, c := range candidates {
+		if rs.skippedRule(c.ruleID) {
+			continue
+		}
 		r := rs.ruleByID(c.ruleID)
 		if r != nil && !r.coversFoldedCallScope(call) {
 			continue
@@ -109,18 +123,30 @@ func (rs ruleSet) departmentCandidateVerdict(candidates []departmentCandidate, e
 			rs.warnNearLimitOnce(normalizeEmail(ec.SubscriberEmail), c.ruleID)
 			return nil
 		}
-		return rs.departmentBudgetVerdict(c.ruleID, c.balance, c.hasBalance, ec)
+		return rs.departmentBudgetVerdict(c, ec)
 	}
 	return nil
 }
 
 func (rs ruleSet) warnNearLimitOnce(email string, ruleID int64) {
-	if rs.nearLimitLogged != nil {
-		if _, seen := rs.nearLimitLogged.LoadOrStore(nearLimitKey{email, ruleID}, struct{}{}); seen {
-			return
-		}
+	if rs.claimWarning(nearLimitKey{email, ruleID}) {
+		core.Warn("enforcement: department budget rule near its limit — rule=%d", ruleID)
 	}
-	core.Warn("enforcement: department budget rule near its limit — rule=%d", ruleID)
+}
+
+func (rs ruleSet) warnDepartmentBreachOnce(r *Rule) {
+	if rs.claimWarning(departmentBreachKey{r.RuleID}) {
+		core.Warn("enforcement: department budget rule breached (observation only) — rule=%d name=%q action=%s shadowMode=%v",
+			r.RuleID, r.Name, r.Action, r.ShadowMode)
+	}
+}
+
+func (rs ruleSet) claimWarning(key any) bool {
+	if rs.warned == nil {
+		return true
+	}
+	_, seen := rs.warned.LoadOrStore(key, struct{}{})
+	return !seen
 }
 
 type nearLimitKey struct {
@@ -128,26 +154,44 @@ type nearLimitKey struct {
 	ruleID int64
 }
 
-func (rs ruleSet) departmentBudgetVerdict(ruleID int64, balance float64, hasBalance bool, ec EvalContext) error {
-	r := rs.ruleByID(ruleID)
+type observationOnlyBreachKey struct {
+	ruleID int64
+}
+
+type departmentBreachKey struct {
+	ruleID int64
+}
+
+func (rs ruleSet) departmentBudgetVerdict(c departmentCandidate, ec EvalContext) error {
+	r := rs.ruleByID(c.ruleID)
 	if r == nil {
-		return &ErrCostLimitExceeded{
-			RuleID:       strconv.FormatInt(ruleID, 10),
-			RuleName:     departmentBudgetFallbackName,
-			CurrentValue: balance,
-			Action:       ActionBlock,
-			Context:      ec,
-		}
+		return missingDepartmentRule(c.ruleID).costLimitError(callerBalance{value: c.balance, ownLimit: c.ownLimit}, ec)
 	}
 	if !r.blocksAsDepartmentBudget() {
-		core.Warn("enforcement: department budget rule breached (observation only) — rule=%d name=%q action=%s shadowMode=%v",
-			r.RuleID, r.Name, r.Action, r.ShadowMode)
+		if r.isObservationOnly() {
+			rs.warnDepartmentBreachOnce(r)
+		}
 		return nil
 	}
-	if !hasBalance {
+	balance := c.balance
+	if !c.hasBalance {
 		balance = r.CurrentValue
 	}
-	return r.costLimitError(balance, ec)
+	return r.costLimitError(callerBalance{value: balance, ownLimit: r.publishedLimitFor(c.ownLimit, ec)}, ec)
+}
+
+func (r *Rule) publishedLimitFor(candidateLimit *float64, ec EvalContext) *float64 {
+	if candidateLimit != nil || !r.groupedBy(DimensionSubscriber) {
+		return candidateLimit
+	}
+	if entry := r.groupEntryFor(ec); entry != nil {
+		return entry.Limit
+	}
+	return nil
+}
+
+func missingDepartmentRule(ruleID int64) *Rule {
+	return &Rule{RuleID: ruleID, Name: departmentBudgetFallbackName, thresholdUnknown: true}
 }
 
 // blocksAsDepartmentBudget treats a missing action as BLOCK: the map entry
@@ -157,15 +201,25 @@ func (r *Rule) blocksAsDepartmentBudget() bool {
 	return !r.ShadowMode && (action == "" || action == ActionBlock)
 }
 
-func (r *Rule) costLimitError(currentValue float64, ec EvalContext) *ErrCostLimitExceeded {
+func (r *Rule) costLimitError(balance callerBalance, ec EvalContext) *ErrCostLimitExceeded {
+	threshold, known := r.limitFor(balance.ownLimit)
 	return &ErrCostLimitExceeded{
-		RuleID:       strconv.FormatInt(r.RuleID, 10),
-		RuleName:     r.Name,
-		Threshold:    r.Threshold,
-		CurrentValue: currentValue,
-		PeriodType:   r.PeriodType,
-		Action:       ActionBlock,
-		Context:      ec,
-		MetricType:   r.MetricType,
+		RuleID:           strconv.FormatInt(r.RuleID, 10),
+		RuleName:         r.Name,
+		Threshold:        threshold,
+		ThresholdUnknown: !known,
+		CurrentValue:     balance.value,
+		PeriodType:       r.PeriodType,
+		Action:           ActionBlock,
+		Context:          ec,
+		MetricType:       r.MetricType,
 	}
+}
+
+func (r *Rule) limitLabel(own *float64) string {
+	limit, known := r.limitFor(own)
+	if !known {
+		return "unknown"
+	}
+	return strconv.FormatFloat(limit, 'f', 4, 64)
 }

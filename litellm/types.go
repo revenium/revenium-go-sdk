@@ -91,6 +91,7 @@ type TokenUsage struct {
 	CompletionTokens         int64                    `json:"completion_tokens"`
 	TotalTokens              int64                    `json:"total_tokens"`
 	CacheCreationInputTokens int64                    `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int64                    `json:"cache_read_input_tokens,omitempty"`
 	PromptTokensDetails      *PromptTokensDetails     `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails  *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
 	// Cost is the USD cost the upstream provider reported, which the proxy restates here (xAI's cost_in_usd_ticks, for one).
@@ -113,12 +114,34 @@ func (u *TokenUsage) CacheCreationTokenCount() int64 {
 	return u.PromptTokensDetails.CacheWriteTokens
 }
 
+func (u *TokenUsage) hasOpenAIShapedCacheWrite() bool {
+	return u != nil && u.CacheCreationInputTokens == 0 &&
+		u.PromptTokensDetails != nil && u.PromptTokensDetails.CacheWriteTokens > 0
+}
+
+func (u *TokenUsage) CacheReadTokenCount() int64 {
+	if u == nil {
+		return 0
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		return u.PromptTokensDetails.CachedTokens
+	}
+	return u.CacheReadInputTokens
+}
+
 // ReportedCost is the provider's own cost for the call, or nil when it reported none.
 func (u *TokenUsage) ReportedCost() *float64 {
 	if u == nil || u.Cost == nil || *u.Cost < 0 {
 		return nil
 	}
 	return u.Cost
+}
+
+func (u *TokenUsage) twelveHourCacheWrite() *int64 {
+	if !u.hasOpenAIShapedCacheWrite() || u.PromptTokensDetails.CacheCreationTokenDetails == nil {
+		return nil
+	}
+	return u.PromptTokensDetails.CacheCreationTokenDetails.Ephemeral12hInputTokens
 }
 
 // CacheCreationByTTL returns the five-minute and one-hour cache writes the
@@ -139,11 +162,12 @@ type PromptTokensDetails struct {
 	CacheCreationTokenDetails *CacheCreationTokenDetails `json:"cache_creation_token_details,omitempty"`
 }
 
-// CacheCreationTokenDetails is Claude's cache write split by time to live, as
-// LiteLLM passes it on from Anthropic's usage.cache_creation
+// CacheCreationTokenDetails is a cache write split by time to live, as LiteLLM
+// reports it: Claude's five-minute and one-hour buckets, or OpenAI's 12-hour one
 type CacheCreationTokenDetails struct {
-	Ephemeral5mInputTokens *int64 `json:"ephemeral_5m_input_tokens,omitempty"`
-	Ephemeral1hInputTokens *int64 `json:"ephemeral_1h_input_tokens,omitempty"`
+	Ephemeral5mInputTokens  *int64 `json:"ephemeral_5m_input_tokens,omitempty"`
+	Ephemeral1hInputTokens  *int64 `json:"ephemeral_1h_input_tokens,omitempty"`
+	Ephemeral12hInputTokens *int64 `json:"ephemeral_12h_input_tokens,omitempty"`
 }
 
 // CompletionTokensDetails contains details about completion token usage

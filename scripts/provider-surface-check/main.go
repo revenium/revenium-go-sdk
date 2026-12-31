@@ -1,16 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -48,7 +54,7 @@ var providers = []provider{
 		moduleDir:  "anthropic",
 		sourceDirs: []string{"anthropic"},
 		typeFiles:  []string{"message.go"},
-		usageRoots: []string{"Usage", "MessageDeltaUsage"},
+		usageRoots: []string{"Usage", "MessageDeltaUsage", "CacheCreation"},
 		stopReason: "StopReason",
 		mapperFile: "anthropic/stop_reason_mapper.go",
 	},
@@ -72,8 +78,6 @@ var providers = []provider{
 	},
 }
 
-var consumedPattern = regexp.MustCompile(`\b[A-Za-z_]\w*\.([A-Z][A-Za-z]*(?:\.[A-Z][A-Za-z]*)*)`)
-
 func repoRoot() string {
 	root, err := filepath.Abs(filepath.Join(".", "..", ".."))
 	if err != nil {
@@ -82,49 +86,160 @@ func repoRoot() string {
 	return root
 }
 
-func goFiles(dir string) ([]string, error) {
-	var files []string
-	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	return files, err
+type typedPackage struct {
+	pkg   *types.Package
+	files []*ast.File
+	info  *types.Info
 }
 
-func consumedPaths(root string, p provider) (map[string]bool, error) {
-	paths := map[string]bool{}
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) {
+	return f(path)
+}
+
+func typeCheck(fset *token.FileSet, path string, files []*ast.File, imp types.Importer) (typedPackage, error) {
+	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	config := types.Config{Importer: imp}
+	pkg, err := config.Check(path, fset, files, info)
+	if err != nil {
+		return typedPackage{}, fmt.Errorf("type-check %s: %w", path, err)
+	}
+	return typedPackage{pkg: pkg, files: files, info: info}, nil
+}
+
+type listedPackage struct {
+	ImportPath string
+	Dir        string
+	GoFiles    []string
+	Export     string
+	DepOnly    bool
+}
+
+func listPackages(root string, p provider) (map[string]string, []listedPackage, error) {
+	args := []string{"list", "-export", "-deps", "-json"}
 	for _, dir := range p.sourceDirs {
-		files, err := goFiles(filepath.Join(root, dir))
+		args = append(args, "./"+dir+"/...")
+	}
+	cmd := exec.Command("go", args...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOWORK="+filepath.Join(root, "go.work"), "GOFLAGS=")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, nil, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+	}
+	exports := map[string]string{}
+	var targets []listedPackage
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for decoder.More() {
+		var listed listedPackage
+		if err := decoder.Decode(&listed); err != nil {
+			return nil, nil, fmt.Errorf("decode go list output: %w", err)
+		}
+		exports[listed.ImportPath] = listed.Export
+		if !listed.DepOnly {
+			targets = append(targets, listed)
+		}
+	}
+	return exports, targets, nil
+}
+
+func parseListedFiles(fset *token.FileSet, listed listedPackage) ([]*ast.File, error) {
+	files := make([]*ast.File, 0, len(listed.GoFiles))
+	for _, name := range listed.GoFiles {
+		file, err := parser.ParseFile(fset, filepath.Join(listed.Dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
-		for _, file := range files {
-			content, err := os.ReadFile(file)
-			if err != nil {
-				return nil, err
-			}
-			for _, match := range consumedPattern.FindAllStringSubmatch(string(content), -1) {
-				for _, path := range chainSuffixes(match[1]) {
-					paths[path] = true
-				}
-			}
-		}
+		files = append(files, file)
 	}
-	return paths, nil
+	return files, nil
 }
 
-func chainSuffixes(chain string) []string {
-	parts := strings.Split(chain, ".")
-	suffixes := make([]string, 0, len(parts))
-	for i := range parts {
-		suffixes = append(suffixes, strings.Join(parts[i:], "."))
+func loadConsumerPackages(root string, p provider) ([]typedPackage, error) {
+	exports, targets, err := listPackages(root, p)
+	if err != nil {
+		return nil, err
 	}
-	return suffixes
+	fset := token.NewFileSet()
+	imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if exports[path] == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(exports[path])
+	})
+	pkgs := make([]typedPackage, 0, len(targets))
+	for _, listed := range targets {
+		files, err := parseListedFiles(fset, listed)
+		if err != nil {
+			return nil, err
+		}
+		pkg, err := typeCheck(fset, listed.ImportPath, files, imp)
+		if err != nil {
+			return nil, err
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return pkgs, nil
+}
+
+func isUsageRoot(named *types.Named, p provider) bool {
+	path := named.Obj().Pkg().Path()
+	inModule := path == p.module || strings.HasPrefix(path, p.module+"/")
+	return inModule && slices.Contains(p.usageRoots, named.Obj().Name())
+}
+
+func receiverNamed(recv types.Type) (*types.Named, bool) {
+	recv = types.Unalias(recv)
+	if pointer, ok := recv.(*types.Pointer); ok {
+		recv = types.Unalias(pointer.Elem())
+	}
+	named, ok := recv.(*types.Named)
+	return named, ok
+}
+
+func rootChain(info *types.Info, selector *ast.SelectorExpr, p provider) (string, bool) {
+	selection, ok := info.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal {
+		return "", false
+	}
+	if named, ok := receiverNamed(selection.Recv()); ok && isUsageRoot(named, p) {
+		return named.Obj().Name() + "." + selector.Sel.Name, true
+	}
+	inner, ok := selector.X.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	chain, ok := rootChain(info, inner, p)
+	if !ok {
+		return "", false
+	}
+	return chain + "." + selector.Sel.Name, true
+}
+
+func rootQualifiedSelections(pkgs []typedPackage, p provider) map[string]bool {
+	paths := map[string]bool{}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.files {
+			ast.Inspect(file, func(node ast.Node) bool {
+				if selector, ok := node.(*ast.SelectorExpr); ok {
+					if chain, ok := rootChain(pkg.info, selector, p); ok {
+						paths[chain] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	return paths
+}
+
+func consumedPaths(root string, p provider) (map[string]bool, error) {
+	pkgs, err := loadConsumerPackages(root, p)
+	if err != nil {
+		return nil, err
+	}
+	return rootQualifiedSelections(pkgs, p), nil
 }
 
 func parseSurface(sources map[string]string, stopReasonType string) (surface, error) {
@@ -225,7 +340,7 @@ func usagePaths(p provider, s surface) (map[string]bool, error) {
 			return nil, fmt.Errorf("%s: usage struct %s not found", p.module, root)
 		}
 		for _, path := range flattenPaths(s.structs, root, 0) {
-			paths[path] = true
+			paths[root+"."+path] = true
 		}
 	}
 	return paths, nil
@@ -448,6 +563,10 @@ type Usage struct {
 	OutputTokens int64
 	Details OutputTokensDetails
 }
+type DeltaUsage struct {
+	OutputTokens int64
+	Details OutputTokensDetails
+}
 type OutputTokensDetails struct {
 	ThinkingTokens int64
 }
@@ -465,6 +584,10 @@ type Usage struct {
 	Details OutputTokensDetails
 	InferenceGeo string
 }
+type DeltaUsage struct {
+	OutputTokens int64
+	Details OutputTokensDetails
+}
 type OutputTokensDetails struct {
 	ThinkingTokens int64
 }
@@ -476,9 +599,64 @@ const (
 )
 `
 
+const fixtureDeltaWithoutDetails = `package fixture
+type Usage struct {
+	InputTokens int64
+	OutputTokens int64
+	Details OutputTokensDetails
+}
+type DeltaUsage struct {
+	OutputTokens int64
+}
+type OutputTokensDetails struct {
+	ThinkingTokens int64
+}
+type StopReason string
+const (
+	StopReasonEndTurn StopReason = "end_turn"
+	StopReasonMaxTokens StopReason = "max_tokens"
+)
+`
+
+const fixtureConsumer = `package consumer
+import "fixture"
+type Usage struct {
+	InputTokens int64
+	Raw string
+}
+func read(usage fixture.Usage, delta *fixture.DeltaUsage, mine Usage) (int64, string) {
+	return usage.InputTokens + usage.Details.ThinkingTokens + delta.Details.ThinkingTokens + mine.InputTokens, mine.Raw
+}
+`
+
+func fixtureConsumed(p provider) (map[string]bool, error) {
+	fset := token.NewFileSet()
+	fixtureFile, err := parser.ParseFile(fset, "fixture.go", fixtureInstalled, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	fixture, err := typeCheck(fset, "fixture", []*ast.File{fixtureFile}, nil)
+	if err != nil {
+		return nil, err
+	}
+	consumerFile, err := parser.ParseFile(fset, "consumer.go", fixtureConsumer, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	fixtureImporter := importerFunc(func(string) (*types.Package, error) { return fixture.pkg, nil })
+	consumer, err := typeCheck(fset, "consumer", []*ast.File{consumerFile}, fixtureImporter)
+	if err != nil {
+		return nil, err
+	}
+	return rootQualifiedSelections([]typedPackage{consumer}, p), nil
+}
+
 func selftest() (bool, error) {
-	p := provider{name: "fixture", module: "fixture", usageRoots: []string{"Usage"}, stopReason: "StopReason", mapperFile: "fixture"}
-	consumed := map[string]bool{"InputTokens": true, "Details.ThinkingTokens": true, "Raw": true}
+	p := provider{name: "fixture", module: "fixture", usageRoots: []string{"Usage", "DeltaUsage"}, stopReason: "StopReason", mapperFile: "fixture"}
+	consumed, err := fixtureConsumed(p)
+	if err != nil {
+		return false, err
+	}
 	mapped := map[string]bool{"end_turn": true, "max_tokens": true}
 	renamed := strings.ReplaceAll(fixtureLatest, "ThinkingTokens", "ReasoningTokens")
 	compareSources := func(installedSrc, latestSrc string) (report, error) {
@@ -504,16 +682,22 @@ func selftest() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	removedFromOneRoot, err := compareSources(fixtureInstalled, fixtureDeltaWithoutDetails)
+	if err != nil {
+		return false, err
+	}
 	_, missingRootErr := compare(provider{name: "fixture", usageRoots: []string{"Missing"}}, consumed, surface{structs: map[string]map[string]string{}}, surface{}, mapped)
+	expectedConsumed := []string{"DeltaUsage.Details", "DeltaUsage.Details.ThinkingTokens", "Usage.Details", "Usage.Details.ThinkingTokens", "Usage.InputTokens"}
 	checks := []struct {
 		name string
 		ok   bool
 	}{
-		{"own-object paths are ignored", len(inSync.consumed) == 2},
+		{"own-object fields are ignored", slices.Equal(slices.Sorted(maps.Keys(consumed)), expectedConsumed)},
 		{"identical surfaces report nothing", !inSync.failed() && len(inSync.addedSiblings) == 0},
-		{"new sibling field is reported", contains(evolved.addedSiblings, "InferenceGeo")},
-		{"new stop reason without a mapper value fails", contains(evolved.unmappedStopReasons, "refusal") && evolved.failed()},
-		{"renamed consumed field fails as removed", contains(removed.removed, "Details.ThinkingTokens") && removed.failed()},
+		{"new sibling field is reported", slices.Contains(evolved.addedSiblings, "Usage.InferenceGeo")},
+		{"new stop reason without a mapper value fails", slices.Contains(evolved.unmappedStopReasons, "refusal") && evolved.failed()},
+		{"renamed consumed field fails as removed", slices.Contains(removed.removed, "Usage.Details.ThinkingTokens") && slices.Contains(removed.removed, "DeltaUsage.Details.ThinkingTokens") && removed.failed()},
+		{"field removed from one root fails naming that root", slices.Contains(removedFromOneRoot.removed, "DeltaUsage.Details.ThinkingTokens") && !slices.Contains(removedFromOneRoot.removed, "Usage.Details.ThinkingTokens") && removedFromOneRoot.failed()},
 		{"missing usage root refuses instead of reporting in sync", missingRootErr != nil},
 	}
 	allOk := true
@@ -529,15 +713,6 @@ func selftest() (bool, error) {
 		return true, nil
 	}
 	return false, nil
-}
-
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }
 
 func main() {

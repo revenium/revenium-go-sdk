@@ -45,6 +45,39 @@ func TestRuleUnmarshal_DepartmentIDUnderEitherSpelling(t *testing.T) {
 		assert.Equal(t, int64(173), *r.DepartmentID)
 		assert.True(t, r.isDepartmentRule())
 	}
+	t.Run("the legacy spelling keeps the own-numbers flag", func(t *testing.T) {
+		var r Rule
+		require.NoError(t, json.Unmarshal([]byte(`{"ruleId": 1, "orgUnitId": 173, "ownNumbersOnly": true}`), &r))
+		require.NotNil(t, r.DepartmentID)
+		assert.Equal(t, int64(173), *r.DepartmentID)
+		assert.True(t, r.OwnNumbersOnly)
+	})
+}
+
+func TestGroupEntryUnmarshal_ReadsTheLimitLeniently(t *testing.T) {
+	whole, fractional := 25.0, 25.5
+	cases := []struct {
+		name      string
+		limit     string
+		wantLimit *float64
+	}{
+		{name: "a number", limit: `, "limit": 25`, wantLimit: &whole},
+		{name: "a quoted number", limit: `, "limit": "25.5"`, wantLimit: &fractional},
+		{name: "a value that is not an amount", limit: `, "limit": "abc"`},
+		{name: "a value of the wrong type", limit: `, "limit": {"value": 25}`},
+		{name: "null", limit: `, "limit": null`},
+		{name: "absent", limit: ``},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"ruleId": 1, "groupBy": "SUBSCRIBER",
+				"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 61, "breached": true` + tc.limit + `}]}`
+			var r Rule
+			require.NoError(t, json.Unmarshal([]byte(body), &r))
+			require.Len(t, r.GroupBreakdown, 1)
+			assert.Equal(t, GroupEntry{GroupValue: "alice@example.com", CurrentValue: 61, Breached: true, Limit: tc.wantLimit}, r.GroupBreakdown[0])
+		})
+	}
 }
 
 func TestRuleUnmarshal_RoundTripPreservesScope(t *testing.T) {

@@ -102,6 +102,8 @@ const (
 	wholeDepartmentCap = `{"ruleId": 2, "name": "whole cap", "threshold": 10, "currentValue": 30, "breached": true,
 		"shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER", "departmentId": 7,
 		"filters": [{"dimension": "DEPARTMENT", "operator": "IS", "value": "7"}]}`
+	shadowDepartmentCap = `{"ruleId": 4, "name": "shadow cap", "threshold": 10, "currentValue": 30, "breached": true,
+		"shadowMode": true, "action": "BLOCK", "departmentId": 7, "filters": []}`
 )
 
 func departmentPayload(rules string, candidates string) string {
@@ -143,6 +145,103 @@ func TestEvaluate_DepartmentCandidateBlocksOnItsOwnBalance(t *testing.T) {
 			set, err := decodeRuleSet([]byte(departmentPayload(openAIDepartmentCap+","+wholeDepartmentCap, tc.candidates)))
 			require.NoError(t, err)
 			assertVerdict(t, set, tc.want)
+		})
+	}
+}
+
+func TestEvaluate_DepartmentCandidateReportsTheCallersOwnLimit(t *testing.T) {
+	const ownNumbersCap = `{"ruleId": 1, "name": "own numbers", "threshold": 0, "currentValue": 0, "breached": false,
+		"shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER", "ownNumbersOnly": true,
+		"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 45, "breached": true}]}`
+	const ownNumbersCapWithRowLimit = `{"ruleId": 1, "name": "own numbers", "threshold": 0, "currentValue": 0, "breached": false,
+		"shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER", "ownNumbersOnly": true,
+		"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 45, "breached": true, "limit": 25}]}`
+	departmentCaps := openAIDepartmentCap + "," + wholeDepartmentCap
+	cases := []struct {
+		name          string
+		rules         string
+		candidates    string
+		wantRule      string
+		wantThreshold float64
+		wantUnknown   bool
+	}{
+		{
+			name:          "an own-numbers budget reports the caller's own limit from the candidate",
+			rules:         ownNumbersCap,
+			candidates:    `{"alice@example.com": [{"ruleId": 1, "tier": "BLOCK", "balance": 45, "threshold": "40"}]}`,
+			wantRule:      "1",
+			wantThreshold: 40,
+		},
+		{
+			name:        "an own-numbers budget decided by the single slot reports its limit unknown",
+			rules:       ownNumbersCap,
+			candidates:  `{}`,
+			wantRule:    "1",
+			wantUnknown: true,
+		},
+		{
+			name:          "an own-numbers budget decided by the single slot reports the limit on the caller's row",
+			rules:         ownNumbersCapWithRowLimit,
+			candidates:    `{}`,
+			wantRule:      "1",
+			wantThreshold: 25,
+		},
+		{
+			name:          "a candidate without a limit falls back to the limit on the caller's row",
+			rules:         ownNumbersCapWithRowLimit,
+			candidates:    `{"alice@example.com": [{"ruleId": 1, "tier": "BLOCK", "balance": 45}]}`,
+			wantRule:      "1",
+			wantThreshold: 25,
+		},
+		{
+			name:          "the candidate's limit wins over the limit on the caller's row",
+			rules:         ownNumbersCapWithRowLimit,
+			candidates:    `{"alice@example.com": [{"ruleId": 1, "tier": "BLOCK", "balance": 45, "threshold": 40}]}`,
+			wantRule:      "1",
+			wantThreshold: 40,
+		},
+		{
+			name:          "a per-person department budget reports the caller's own limit, not the rule's",
+			rules:         departmentCaps,
+			candidates:    `{"alice@example.com": [{"ruleId": 2, "tier": "BLOCK", "departmentId": 7, "balance": 12, "threshold": 8}]}`,
+			wantRule:      "2",
+			wantThreshold: 8,
+		},
+		{
+			name:          "a candidate without a limit keeps the rule's threshold",
+			rules:         departmentCaps,
+			candidates:    `{"alice@example.com": [{"ruleId": 2, "tier": "BLOCK", "departmentId": 7, "balance": 12}]}`,
+			wantRule:      "2",
+			wantThreshold: 10,
+		},
+		{
+			name:          "a candidate whose rule is missing reports the candidate's limit",
+			rules:         departmentCaps,
+			candidates:    `{"alice@example.com": [{"ruleId": 99, "tier": "BLOCK", "departmentId": 7, "balance": 12, "threshold": 4}]}`,
+			wantRule:      "99",
+			wantThreshold: 4,
+		},
+		{
+			name:        "a candidate whose rule is missing and that carries no limit reports it unknown",
+			rules:       departmentCaps,
+			candidates:  `{"alice@example.com": [{"ruleId": 99, "tier": "BLOCK", "departmentId": 7, "balance": 12}]}`,
+			wantRule:    "99",
+			wantUnknown: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := decodeRuleSet([]byte(departmentPayload(tc.rules, tc.candidates)))
+			require.NoError(t, err)
+			blockErr := evaluate(set, aliceOnAnthropic)
+			var ece *ErrCostLimitExceeded
+			require.True(t, errors.As(blockErr, &ece), "expected ErrCostLimitExceeded, got %T", blockErr)
+			assert.Equal(t, tc.wantRule, ece.RuleID)
+			assert.Equal(t, tc.wantThreshold, ece.Threshold)
+			assert.Equal(t, tc.wantUnknown, ece.ThresholdUnknown)
+			if tc.wantUnknown {
+				assert.NotContains(t, ece.Error(), "of $0.00")
+			}
 		})
 	}
 }
@@ -202,14 +301,47 @@ func TestEvaluate_NearLimitWarningIsLoggedOncePerPersonAndRulePerPayload(t *test
 }
 
 func TestEvaluate_ObservationOnlyDepartmentCandidateCoveringTheCallEndsTheScan(t *testing.T) {
-	shadowCap := `{"ruleId": 4, "name": "shadow cap", "threshold": 10, "currentValue": 30, "breached": true,
-		"shadowMode": true, "action": "BLOCK", "departmentId": 7, "filters": []}`
 	candidates := `{"alice@example.com": [
 		{"ruleId": 4, "tier": "BLOCK", "departmentId": 7, "balance": 30},
 		{"ruleId": 2, "tier": "BLOCK", "departmentId": 7, "balance": 15}]}`
-	set, err := decodeRuleSet([]byte(departmentPayload(shadowCap+","+wholeDepartmentCap, candidates)))
+	set, err := decodeRuleSet([]byte(departmentPayload(shadowDepartmentCap+","+wholeDepartmentCap, candidates)))
 	require.NoError(t, err)
 	assertVerdict(t, set, passes(aliceOnAnthropic))
+}
+
+const departmentObservationOnlyBreachLog = "department budget rule breached (observation only)"
+
+func TestEvaluate_ObservationOnlyDepartmentBudgetBreachIsLoggedOncePerPayload(t *testing.T) {
+	candidates := `{"alice@example.com": [{"ruleId": 4, "tier": "BLOCK", "departmentId": 7, "balance": 30}]}`
+	payload := departmentPayload(shadowDepartmentCap, candidates)
+	set, err := decodeRuleSet([]byte(payload))
+	require.NoError(t, err)
+	logs := recordLogs(t)
+
+	require.NoError(t, evaluate(set, aliceOnAnthropic))
+	require.NoError(t, evaluate(set, aliceOnAnthropic))
+	assert.Equal(t, 1, strings.Count(logs.warnings(), departmentObservationOnlyBreachLog), "a second call on one payload adds no line")
+
+	refreshed, err := decodeRuleSet([]byte(payload))
+	require.NoError(t, err)
+	require.NoError(t, evaluate(refreshed, aliceOnAnthropic))
+	assert.Equal(t, 2, strings.Count(logs.warnings(), departmentObservationOnlyBreachLog), "a re-decoded payload logs again")
+}
+
+func TestEvaluate_ShadowPersonalBudgetInTheDepartmentSlotLogsBothLinesOncePerPayload(t *testing.T) {
+	const shadowOwnNumbersCap = `{"ruleId": 1, "name": "own numbers", "threshold": 0, "currentValue": 0, "breached": false,
+		"shadowMode": true, "action": "BLOCK", "groupBy": "SUBSCRIBER", "ownNumbersOnly": true,
+		"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 45, "breached": true, "limit": 25}]}`
+	set, err := decodeRuleSet([]byte(departmentPayload(shadowOwnNumbersCap, `{}`)))
+	require.NoError(t, err)
+	logs := recordLogs(t)
+
+	require.NoError(t, evaluate(set, aliceOnAnthropic))
+	require.NoError(t, evaluate(set, aliceOnAnthropic))
+
+	assert.Equal(t, 1, strings.Count(logs.warnings(), departmentObservationOnlyBreachLog))
+	assert.Equal(t, 1, strings.Count(logs.warnings(), observationOnlyBreachLog))
+	assert.Contains(t, logs.warnings(), "threshold=25.0000 currentValue=45.0000")
 }
 
 func TestEvaluate_DepartmentCandidateFiltersIgnoreLetterCase(t *testing.T) {
@@ -279,6 +411,14 @@ func TestDecodeRuleSet_DepartmentCandidates(t *testing.T) {
 		set, err := decodeRuleSet([]byte(departmentPayload(openAIDepartmentCap, candidates)))
 		require.NoError(t, err)
 		assertVerdict(t, set, blocked(aliceOnAnthropic, "1", 12))
+	})
+	t.Run("a limit that is not an amount keeps the candidate without its own limit", func(t *testing.T) {
+		candidates := `{"alice@example.com": [{"ruleId": 2, "tier": "BLOCK", "departmentId": 7, "balance": 12, "threshold": "abc"}]}`
+		set, err := decodeRuleSet([]byte(departmentPayload(openAIDepartmentCap+","+wholeDepartmentCap, candidates)))
+		require.NoError(t, err)
+		require.Len(t, set.departmentCandidates["alice@example.com"], 1)
+		assert.Nil(t, set.departmentCandidates["alice@example.com"][0].ownLimit)
+		assertVerdict(t, set, blocked(aliceOnAnthropic, "2", 12))
 	})
 	t.Run("a candidate list for someone else leaves the caller on the single slot", func(t *testing.T) {
 		candidates := `{"bob@example.com": [{"ruleId": 2, "tier": "BLOCK", "balance": 1}]}`

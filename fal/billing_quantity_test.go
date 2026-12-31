@@ -84,12 +84,12 @@ func TestRun_ImageResponseWithoutImagesIsMeteredAsZeroImagesAndWarnsOnlyWhenUnre
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			warnings := recordWarnings(t)
+			warnings := testutil.RecordWarnings(t)
 
 			payload := meterFalCall(t, "fal-ai/flux/dev", tc.response, map[string]interface{}{"prompt": "a cat"})
 
 			assert.Equal(t, float64(0), payload["actualImageCount"])
-			assert.Equal(t, tc.warns, strings.Contains(warnings.joined(), "image record for model fal_ai/fal-ai/flux/dev has no actualImageCount"))
+			assert.Equal(t, tc.warns, strings.Contains(warnings.Joined(), "image record for model fal_ai/fal-ai/flux/dev has no actualImageCount"))
 		})
 	}
 }

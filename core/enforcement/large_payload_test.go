@@ -29,7 +29,7 @@ func perPersonCapWithBreakdown(people int, breachedEmail string) string {
 			email, email))
 	}
 	entries = append(entries, fmt.Sprintf(
-		`{"groupValue": %q, "displayName": %q, "currentValue": 61, "usagePercent": 1.22, "breached": true}`,
+		`{"groupValue": %q, "displayName": %q, "currentValue": 61, "usagePercent": 1.22, "breached": true, "limit": 40}`,
 		breachedEmail, breachedEmail))
 	return fmt.Sprintf(`{"ruleId": 1, "name": "Per-person monthly cap", "metricType": "TOTAL_COST", "threshold": 50,
 		"currentValue": 61, "periodType": "MONTHLY", "action": "BLOCK", "breached": true, "shadowMode": false,
@@ -54,7 +54,7 @@ func TestFreshEngineLoadsEveryRuleWhenThePerPersonListHolds30000People(t *testin
 
 	resetEngines()
 	defer Stop()
-	e := Start(rules.URL(), "key", largeTeamID)
+	e := startAndAwaitFirstFetch(rules.URL())
 
 	var modelBlock *ErrCostLimitExceeded
 	require.True(t, errors.As(e.Check(EvalContext{Model: "gpt-5", SubscriberEmail: "someone@example.com"}), &modelBlock),
@@ -66,16 +66,18 @@ func TestFreshEngineLoadsEveryRuleWhenThePerPersonListHolds30000People(t *testin
 		"the person over the per-person cap must be blocked")
 	assert.Equal(t, "1", personBlock.RuleID)
 	assert.Equal(t, 61.0, personBlock.CurrentValue)
+	assert.Equal(t, 40.0, personBlock.Threshold)
+	assert.False(t, personBlock.ThresholdUnknown)
 
 	assert.NoError(t, e.Check(EvalContext{Model: "gpt-4.1-nano", SubscriberEmail: "developer000042@enterprise-customer.example.com"}))
 }
 
-func recordLogs(t *testing.T) *recordingLogger {
-	t.Helper()
+func recordLogs(tb testing.TB) *recordingLogger {
+	tb.Helper()
 	logger := &recordingLogger{}
 	previous := core.GetLogger()
 	core.SetLogger(logger)
-	t.Cleanup(func() { core.SetLogger(previous) })
+	tb.Cleanup(func() { core.SetLogger(previous) })
 	return logger
 }
 
@@ -85,7 +87,13 @@ func startAgainst(t *testing.T, handler http.HandlerFunc) *Engine {
 	t.Cleanup(srv.Close)
 	resetEngines()
 	t.Cleanup(Stop)
-	return Start(srv.URL, "key", largeTeamID)
+	return startAndAwaitFirstFetch(srv.URL)
+}
+
+func startAndAwaitFirstFetch(baseURL string) *Engine {
+	e := Start(baseURL, "key", largeTeamID)
+	<-e.poller().firstFetched
+	return e
 }
 
 func TestLargeRulesAnswerIsRequestedCompressed(t *testing.T) {

@@ -129,10 +129,12 @@ jobs:
         run: scripts/ci/check-core-requirement.test.sh
       - name: Every provider go.mod requires the core version being released
         run: scripts/ci/check-core-requirement.sh
+      - name: Test the release scripts
+        run: scripts/ci/release.test.sh
 
   surface-check-selftest:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       matrix:
         go-version: ['1.25', '1.26']
@@ -142,3 +144,4 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
       - run: cd scripts/provider-surface-check && go run . --selftest
+      - run: cd scripts/provider-surface-check && go test ./...

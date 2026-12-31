@@ -3,9 +3,11 @@ package google
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/revenium/revenium-go-sdk/core"
+	"github.com/revenium/revenium-go-sdk/core/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genai"
@@ -165,4 +167,53 @@ func TestStreamAbandonedAfterItsFinishReasonKeepsThatStopReasonAndIsComplete(t *
 	record := singleRecord(t, c)
 	assert.Equal(t, "TOKEN_LIMIT", record["stopReason"])
 	assert.Nil(t, record["promptsTruncated"])
+}
+
+func finishChunk(finishReason string) string {
+	return strings.Replace(geminiSafetyChunk, `"SAFETY"`, `"`+finishReason+`"`, 1)
+}
+
+func TestRecentGoogleFinishReasonsAreRecordedAsErrorWithoutUnknownWarning(t *testing.T) {
+	cases := []struct {
+		finishReason string
+		wantReason   string
+		wantWarning  bool
+	}{
+		{"ESCALATION", "ERROR", false},
+		{"MALFORMED_RESPONSE", "ERROR", false},
+		{"MISSING_THOUGHT_SIGNATURE", "ERROR", false},
+		{"PUP_LIMITED_DISABLED", "ERROR", false},
+		{"A_FUTURE_REASON", "END", true},
+	}
+	for _, provider := range streamProviders {
+		for _, tc := range cases {
+			chunk := finishChunk(tc.finishReason)
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				if isStreamRequest(r) {
+					writeSSE(w, geminiTextChunk, chunk)
+					return
+				}
+				writeJSON(w, http.StatusOK, chunk)
+			}
+			t.Run(provider.String()+" "+tc.finishReason+" non-streamed", func(t *testing.T) {
+				c := newStubbedClient(t, provider, handler)
+				logger := testutil.RecordWarnings(t)
+
+				_, err := c.client.Models().GenerateContent(context.Background(), "gemini-3.5-flash-lite", genai.Text("hi"), nil)
+				require.NoError(t, err)
+
+				assert.Equal(t, tc.wantReason, singleRecord(t, c)["stopReason"])
+				assert.Equal(t, tc.wantWarning, strings.Contains(logger.Joined(), "Unknown finishReason"), logger.Joined())
+			})
+			t.Run(provider.String()+" "+tc.finishReason+" streamed", func(t *testing.T) {
+				c := newStubbedClient(t, provider, handler)
+				logger := testutil.RecordWarnings(t)
+
+				drainStream(t, c)
+
+				assert.Equal(t, tc.wantReason, singleRecord(t, c)["stopReason"])
+				assert.Equal(t, tc.wantWarning, strings.Contains(logger.Joined(), "Unknown finishReason"), logger.Joined())
+			})
+		}
+	}
 }

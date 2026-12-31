@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	geminiVeoModel     = "veo-3.1-generate-preview"
-	geminiVeoOperation = "models/veo-3.1-generate-preview/operations/op1"
-	vertexVeoModel     = "veo-3.0-generate-001"
-	vertexVeoOperation = "projects/p1/locations/us-central1/publishers/google/models/veo-3.0-generate-001/operations/op1"
+	geminiVeoModel       = "veo-3.1-generate-preview"
+	geminiVeoOperation   = "models/veo-3.1-generate-preview/operations/op1"
+	vertexVeoModel       = "veo-3.0-generate-001"
+	vertexVeoModelPath   = "projects/p1/locations/us-central1/publishers/google/models/" + vertexVeoModel
+	vertexVeoOperation   = vertexVeoModelPath + "/operations/op1"
+	vertexVeoRecordModel = "vertex_ai/" + vertexVeoModel
 )
 
 type veoStub struct {
@@ -31,8 +33,12 @@ type veoStub struct {
 	polls     atomic.Int32
 }
 
+func repeatedSamples(sample string, samples int) string {
+	return strings.TrimSuffix(strings.Repeat(sample+",", samples), ",")
+}
+
 func geminiVeo(samples int) *veoStub {
-	generated := strings.TrimSuffix(strings.Repeat(`{"video":{"uri":"https://generativelanguage.googleapis.com/v1beta/files/abc:download"}},`, samples), ",")
+	generated := repeatedSamples(`{"video":{"uri":"https://generativelanguage.googleapis.com/v1beta/files/abc:download"}}`, samples)
 	return &veoStub{
 		operation: geminiVeoOperation,
 		submit:    `{"name":"` + geminiVeoOperation + `"}`,
@@ -40,17 +46,18 @@ func geminiVeo(samples int) *veoStub {
 	}
 }
 
-func vertexVeo() *veoStub {
+func vertexVeo(samples int) *veoStub {
+	generated := repeatedSamples(`{"gcsUri":"gs://bucket/sample_0.mp4","mimeType":"video/mp4"}`, samples)
 	return &veoStub{
 		operation: vertexVeoOperation,
 		submit:    `{"name":"` + vertexVeoOperation + `"}`,
-		done:      `{"name":"` + vertexVeoOperation + `","done":true,"response":{"@type":"type.googleapis.com/cloud.ai.large_models.vision.GenerateVideoResponse","videos":[{"gcsUri":"gs://bucket/sample_0.mp4","mimeType":"video/mp4"}]}}`,
+		done:      `{"name":"` + vertexVeoOperation + `","done":true,"response":{"@type":"type.googleapis.com/cloud.ai.large_models.vision.GenerateVideoResponse","videos":[` + generated + `]}}`,
 	}
 }
 
 func failedVeo() *veoStub {
-	stub := geminiVeo(0)
-	stub.done = `{"name":"` + geminiVeoOperation + `","done":true,"error":{"code":3,"message":"prompt rejected"}}`
+	stub := vertexVeo(0)
+	stub.done = `{"name":"` + vertexVeoOperation + `","done":true,"error":{"code":3,"message":"prompt rejected"}}`
 	return stub
 }
 
@@ -100,107 +107,95 @@ func assertVideoRecord(t *testing.T, record map[string]interface{}, model string
 }
 
 func TestVeoPolledWithGoogleOperationsIsRecordedOnce(t *testing.T) {
-	cases := []struct {
-		provider    Provider
-		model       string
-		recordModel string
-		stub        *veoStub
-	}{
-		{ProviderGoogleAI, geminiVeoModel, geminiVeoModel, geminiVeo(1)},
-		{ProviderVertexAI, vertexVeoModel, "vertex_ai/" + vertexVeoModel, vertexVeo()},
-	}
-	for _, tc := range cases {
-		t.Run(tc.provider.String(), func(t *testing.T) {
-			c := newStubbedClient(t, tc.provider, tc.stub.handle)
-			ctx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "veo-trace"})
+	stub := vertexVeo(1)
+	c := newStubbedClient(t, ProviderVertexAI, stub.handle)
+	ctx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "veo-trace"})
 
-			op, err := c.client.Models().GenerateVideo(ctx, tc.model, "a cat surfing", nil, secondsOf(6))
-			require.NoError(t, err)
-			done := pollLikeGoogleDocs(t, c, op)
-			_, err = c.client.GetGenaiClient().Operations.GetVideosOperation(context.Background(), done, nil)
-			require.NoError(t, err)
+	op, err := c.client.Models().GenerateVideo(ctx, vertexVeoModel, "a cat surfing", nil, secondsOf(6))
+	require.NoError(t, err)
+	done := pollLikeGoogleDocs(t, c, op)
+	_, err = c.client.GetGenaiClient().Operations.GetVideosOperation(context.Background(), done, nil)
+	require.NoError(t, err)
 
-			require.Len(t, done.Response.GeneratedVideos, 1)
-			assert.GreaterOrEqual(t, tc.stub.polls.Load(), int32(2), "the caller polled through Google's operations API")
-			record := singleRecord(t, c)
-			assertVideoRecord(t, record, tc.recordModel, 6)
-			assert.Equal(t, "veo-trace", record["traceId"])
-		})
-	}
+	require.Len(t, done.Response.GeneratedVideos, 1)
+	assert.GreaterOrEqual(t, stub.polls.Load(), int32(2), "the caller polled through Google's operations API")
+	record := singleRecord(t, c)
+	assertVideoRecord(t, record, vertexVeoRecordModel, 6)
+	assert.Equal(t, "veo-trace", record["traceId"])
 }
 
 func TestVeoFromSourcePolledWithGoogleOperationsIsRecordedOnce(t *testing.T) {
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 
-	op, err := c.client.Models().GenerateVideoFromSource(context.Background(), geminiVeoModel, &genai.GenerateVideosSource{Prompt: "a cat surfing"}, nil)
+	op, err := c.client.Models().GenerateVideoFromSource(context.Background(), vertexVeoModel, &genai.GenerateVideosSource{Prompt: "a cat surfing"}, nil)
 	require.NoError(t, err)
 	pollLikeGoogleDocs(t, c, op)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, veoDefaultClipSeconds)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, veoDefaultClipSeconds)
 }
 
 func TestVeoWaitForVideoIsRecordedOnce(t *testing.T) {
 	fastVideoPolling(t)
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
-	done, err := c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, op, "generation", nil)
+	done, err := c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "generation", nil)
 	require.NoError(t, err)
 	_, err = c.client.GetGenaiClient().Operations.GetVideosOperation(context.Background(), done, nil)
 	require.NoError(t, err)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, veoDefaultClipSeconds)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, veoDefaultClipSeconds)
 }
 
 func TestVeoWaitForVideoRecordsOperationSubmittedElsewhere(t *testing.T) {
 	fastVideoPolling(t)
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 
-	op, err := c.client.GetGenaiClient().Models.GenerateVideos(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	op, err := c.client.GetGenaiClient().Models.GenerateVideos(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
-	_, err = c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, op, "generation", secondsOf(4))
+	_, err = c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "generation", secondsOf(4))
 	require.NoError(t, err)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, 4)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, 4)
 }
 
 func TestVeoDurationCoversEveryGeneratedVideo(t *testing.T) {
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(2).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(2).handle)
 	config := secondsOf(6)
 	config.NumberOfVideos = 2
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, config)
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, config)
 	require.NoError(t, err)
 	pollLikeGoogleDocs(t, c, op)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, 12)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, 12)
 }
 
 func TestVeoOperationAlreadyDoneAtSubmitIsRecordedOnce(t *testing.T) {
 	fastVideoPolling(t)
-	stub := geminiVeo(1)
+	stub := vertexVeo(1)
 	stub.submit = stub.done
-	c := newStubbedClient(t, ProviderGoogleAI, stub.handle)
+	c := newStubbedClient(t, ProviderVertexAI, stub.handle)
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, secondsOf(8))
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, secondsOf(8))
 	require.NoError(t, err)
 	require.True(t, op.Done)
-	_, err = c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, op, "generation", secondsOf(8))
+	_, err = c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "generation", secondsOf(8))
 	require.NoError(t, err)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, 8)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, 8)
 }
 
 func TestVeoFailedOperationIsRecordedOnceAsError(t *testing.T) {
 	fastVideoPolling(t)
-	c := newStubbedClient(t, ProviderGoogleAI, failedVeo().handle)
+	c := newStubbedClient(t, ProviderVertexAI, failedVeo().handle)
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
 	done := pollLikeGoogleDocs(t, c, op)
 	require.NotNil(t, done.Error)
-	_, err = c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, done, "generation", nil)
+	_, err = c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, done, "generation", nil)
 	require.Error(t, err)
 
 	record := singleRecord(t, c)
@@ -210,11 +205,11 @@ func TestVeoFailedOperationIsRecordedOnceAsError(t *testing.T) {
 }
 
 func TestVeoSubmissionErrorIsRecordedOnce(t *testing.T) {
-	c := newStubbedClient(t, ProviderGoogleAI, func(w http.ResponseWriter, r *http.Request) {
+	c := newStubbedClient(t, ProviderVertexAI, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, `{"error":{"code":400,"message":"invalid durationSeconds","status":"INVALID_ARGUMENT"}}`)
 	})
 
-	_, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, secondsOf(3))
+	_, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, secondsOf(3))
 	require.Error(t, err)
 
 	record := singleRecord(t, c)
@@ -225,32 +220,32 @@ func TestVeoSubmissionErrorIsRecordedOnce(t *testing.T) {
 }
 
 func TestVeoWaitAbandonedBeforeCompletionIsRecordedWhenPolledLater(t *testing.T) {
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = c.client.Models().WaitForVideo(cancelled, geminiVeoModel, op, "generation", nil)
+	_, err = c.client.Models().WaitForVideo(cancelled, vertexVeoModel, op, "generation", nil)
 	require.ErrorIs(t, err, context.Canceled)
 	pollLikeGoogleDocs(t, c, op)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, veoDefaultClipSeconds)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, veoDefaultClipSeconds)
 }
 
 func TestVeoWaitForVideoReportsWaitCallMetadataAndSubtype(t *testing.T) {
 	fastVideoPolling(t)
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 	submitCtx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"productName": "studio", "traceId": "submit-trace"})
 	waitCtx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "wait-trace"})
 
-	op, err := c.client.Models().GenerateVideo(submitCtx, geminiVeoModel, "a cat surfing", nil, secondsOf(6))
+	op, err := c.client.Models().GenerateVideo(submitCtx, vertexVeoModel, "a cat surfing", nil, secondsOf(6))
 	require.NoError(t, err)
-	_, err = c.client.Models().WaitForVideo(waitCtx, geminiVeoModel, op, "extend", secondsOf(4))
+	_, err = c.client.Models().WaitForVideo(waitCtx, vertexVeoModel, op, "extend", secondsOf(4))
 	require.NoError(t, err)
 
 	record := singleRecord(t, c)
-	assertVideoRecord(t, record, geminiVeoModel, 6)
+	assertVideoRecord(t, record, vertexVeoRecordModel, 6)
 	assert.Equal(t, "wait-trace", record["traceId"])
 	assert.Equal(t, "studio", record["productName"])
 	assert.Equal(t, "extend", record["operationSubtype"])
@@ -281,19 +276,19 @@ func useFakeClock(c *stubbedClient) *fakeClock {
 
 func TestVeoSubmissionPolledAWeekLaterIsRecordedOnce(t *testing.T) {
 	fastVideoPolling(t)
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 	clock := useFakeClock(c)
 	submitCtx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "submit-trace"})
 
-	op, err := c.client.Models().GenerateVideo(submitCtx, geminiVeoModel, "a cat surfing", nil, secondsOf(6))
+	op, err := c.client.Models().GenerateVideo(submitCtx, vertexVeoModel, "a cat surfing", nil, secondsOf(6))
 	require.NoError(t, err)
 	clock.advance(7 * 24 * time.Hour)
-	c.client.videos.track("models/veo-3.1-generate-preview/operations/submitted-meanwhile", videoRequest{})
-	_, err = c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, op, "generation", nil)
+	c.client.videos.track(vertexVeoModelPath+"/operations/submitted-meanwhile", videoRequest{})
+	_, err = c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "generation", nil)
 	require.NoError(t, err)
 
 	record := singleRecord(t, c)
-	assertVideoRecord(t, record, geminiVeoModel, 6)
+	assertVideoRecord(t, record, vertexVeoRecordModel, 6)
 	assert.Equal(t, "submit-trace", record["traceId"])
 }
 
@@ -329,14 +324,14 @@ func TestVeoFinishedOperationSeenAgainKeepsItsIdempotencyKey(t *testing.T) {
 }
 
 func TestVeoRecordsOfSameOperationShareIdempotencyKey(t *testing.T) {
-	stub := geminiVeo(1)
+	stub := vertexVeo(1)
 	stub.submit = stub.done
-	first := newStubbedClient(t, ProviderGoogleAI, stub.handle)
-	second := newStubbedClient(t, ProviderGoogleAI, stub.handle)
+	first := newStubbedClient(t, ProviderVertexAI, stub.handle)
+	second := newStubbedClient(t, ProviderVertexAI, stub.handle)
 
-	op, err := first.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	op, err := first.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
-	_, err = second.client.Models().WaitForVideo(context.Background(), geminiVeoModel, op, "generation", nil)
+	_, err = second.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "generation", nil)
 	require.NoError(t, err)
 
 	firstRecord, secondRecord := singleRecord(t, first), singleRecord(t, second)

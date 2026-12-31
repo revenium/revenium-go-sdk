@@ -351,6 +351,13 @@ Cost controls judge a LiteLLM chat call by every model it can be recorded under,
 
 A chat call to an alias is recorded under the deployment the proxy served, not the alias: LiteLLM answers with the name you requested (`team-fast`), so the record names the deployment from the proxy's `x-litellm-model-name` response header (`openai/gpt-4.1-nano` is recorded as provider `OpenAI`, model `gpt-4.1-nano`), else the deployment its `x-litellm-model-id` or `x-litellm-model-group` header names in the model list already read for cost controls (a group routed to several deployments names none), else the model in the answer. A provider model the proxy passes through in the answer, such as a dated snapshot, is kept. These are the same deployments the cost-control check judges, so a cap that blocks an alias also counts its spend. When the answer carries no `usage.cost`, the cost in the proxy's `x-litellm-response-cost` header (sent by LiteLLM on non-streamed answers) is forwarded as the transaction's total cost; a zero or unreadable header cost is not forwarded, and `usage.cost` wins when both are present.
 
+A chat answer that LiteLLM serves from its own cache, streamed or not, is recorded at 0 dollars with the token counts the SDK read from it: when the reply has the `x-litellm-cache-key` header, the record carries `billingSkipped` and no cost, even if the proxy or your usage metadata gives one. A plain chat call that fails, or a stream that does not open, is recorded like any other failed call, with or without the header. Set `billingSkipped` to `false` in the usage metadata to record a cached answer like a paid one. Checked with LiteLLM 1.105.7 and 1.115.1 and their in-memory cache. Four limits:
+
+- Cached embeddings do not carry the header and are still recorded like paid ones, so they can show at full price.
+- Under your own `transactionId` or `idempotencyKey`, an answer is recorded like a paid one, also when your app closes the stream early, because Revenium can refuse a second record with the same id or key and the cached answer could replace the paid one. A cached stream that breaks with an error is still recorded at 0 dollars.
+- When Revenium never saw a call as paid and its answer is later served from LiteLLM's cache, the cached answer is recorded at 0 dollars, so the provider's charge can be missing from every record. This can happen when a call times out and the retry is answered from the cache, when your app closes a stream before the token counts arrive and asks again, or when another application that Revenium does not meter paid first.
+- When LiteLLM itself runs MCP tools for a streamed answer, the header can be present although a later model call was paid; that answer is recorded at 0 dollars too.
+
 When the proxy names the person in its `X-Revenium-Subscriber-*` response headers and the call names none of its own, the record carries that person, and the client's next call with the same request `user` value (or none) is checked against cost controls as that person. The proxy names the person only after a call, so the first call from such a person is not checked by the SDK; a person you set with `core.WithSubscriber` or the usage metadata is checked from the first call.
 
 ### fal.ai
@@ -596,7 +603,7 @@ Instead of `log.Fatal` deeper in the program, return an error to `main` so `Clos
 
 `Initialize()` sets up one shared client per module, for one Revenium account. Calling it again with the same settings, or without naming any Revenium setting, returns nil. Calling it again with a different Revenium key, base URL or team, or a different cost-control key (`REVENIUM_ENFORCEMENT_API_KEY`) or address (`REVENIUM_ENFORCEMENT_BASE_URL`), returns an error naming the setting and changes nothing, so one account's usage is never recorded under another and cost controls keep being read with the first setup's key and address.
 
-To serve several Revenium accounts from one process (for example one per customer), build one client per account with the module's standalone constructor instead of `Initialize()`: `NewReveniumOpenAI`, `NewReveniumAnthropic`, `NewReveniumGoogle`, `NewReveniumPerplexity`, `NewReveniumLiteLLM`, `NewReveniumFal`, `NewReveniumRunway`, `NewReveniumGroq`, `NewReveniumGrok` or `NewReveniumOllama`. Each client sends its usage records with its own key, and fetches and enforces its own team's cost controls. A client whose `ReveniumConfig.BaseURL` is empty sends its records to `REVENIUM_METERING_BASE_URL`, or `https://api.revenium.ai` when that is unset, and reads its cost controls from `REVENIUM_ENFORCEMENT_BASE_URL` when set, otherwise from that same address; set `BaseURL` per client when accounts live at different addresses. Each client reads its cost controls with its own key, or with `ReveniumConfig.EnforcementAPIKey` when you set one: a process-wide `REVENIUM_ENFORCEMENT_API_KEY` never replaces a client's own key. With a `TeamID`, the constructor fetches the rules before returning, which can take up to 10 seconds.
+To serve several Revenium accounts from one process (for example one per customer), build one client per account with the module's standalone constructor instead of `Initialize()`: `NewReveniumOpenAI`, `NewReveniumAnthropic`, `NewReveniumGoogle`, `NewReveniumPerplexity`, `NewReveniumLiteLLM`, `NewReveniumFal`, `NewReveniumRunway`, `NewReveniumGroq`, `NewReveniumGrok` or `NewReveniumOllama`. Each client sends its usage records with its own key, and fetches and enforces its own team's cost controls. A client whose `ReveniumConfig.BaseURL` is empty sends its records to `REVENIUM_METERING_BASE_URL`, or `https://api.revenium.ai` when that is unset, and reads its cost controls from `REVENIUM_ENFORCEMENT_BASE_URL` when set, otherwise from that same address; set `BaseURL` per client when accounts live at different addresses. Each client reads its cost controls with its own key, or with `ReveniumConfig.EnforcementAPIKey` when you set one: a process-wide `REVENIUM_ENFORCEMENT_API_KEY` never replaces a client's own key. With a `TeamID`, the constructor waits at most 0.75 seconds for the first rule fetch, which then continues in the background; clients created with the same credentials share that wait, so a process that creates clients for several teams can wait up to 0.75 seconds for each team.
 
 ```go
 func newCustomerClient(reveniumKey, teamID string) (*reveniumopenai.ReveniumOpenAI, error) {
@@ -637,8 +644,8 @@ runner; called through `GetAnthropicClient().Beta.Messages` they are not recorde
 ### Google
 
 Billable calls the SDK does not record: batch prediction (`Batches`), context caches (`Caches`), the Live API (`Live`), tuning (`Tunings`),
-and `Models.RecontextImage` and `Models.SegmentImage`. Use `Chats()` for chat sessions; a chat created with
-`GetGenaiClient().Chats` is not recorded. The one exception is polling a Veo operation through
+the Interactions API (`Interactions`), and `Models.RecontextImage` and `Models.SegmentImage`. Use `Chats()` for chat
+sessions; a chat created with `GetGenaiClient().Chats` is not recorded. The one exception is polling a Veo operation through
 `GetGenaiClient().Operations`: that video is recorded once, when its finished operation is first seen, whether it
 was started with `Models().GenerateVideo()` or `Models().GenerateVideoFromSource()` in this client or in another
 client or process.
@@ -700,7 +707,7 @@ prompt text) and zero output tokens. With prompt capture on, its reply is marked
 | `Chats().Create()`         | Chat session; each `SendMessage()` / `SendMessageStream()` turn is one record |
 | `Models().CreateEmbedding()` | Embeddings                                   |
 | `Models().GenerateImage()` / `EditImage()` / `UpscaleImage()` | Image gen/edit |
-| `Models().GenerateVideo()` / `GenerateVideoFromSource()` | Veo video generation, returns the long-running operation |
+| `Models().GenerateVideo()` / `GenerateVideoFromSource()` | Veo video generation on Vertex AI, returns the long-running operation |
 | `Models().WaitForVideo()` | Optional helper that polls a Veo operation until it finishes |
 | `ExtractConfidenceScore()` | Extract confidence from candidate logprobs    |
 | `GetGenaiClient()`         | Return the provider's own `*genai.Client`; calls made through it are not recorded |
@@ -736,7 +743,10 @@ original config too; otherwise a poller's 8-second record can be the one kept. A
 recorded as the record's `traceId` when the call sets no `traceId`. An operation that finishes with an
 error, or a submission that fails, is recorded once as an error. Operations that are never polled are not recorded. A call that
 the genai client refuses before sending any request, such as `GenerateImage()` on the Gemini API (genai
-supports Imagen only on Vertex AI), returns genai's error and is not recorded.
+supports Imagen only on Vertex AI) or, from genai v1.78.0, `GenerateVideo()` and `GenerateVideoFromSource()`
+on the Gemini API (Google [disabled Veo on the Gemini API](https://github.com/googleapis/go-genai/releases/tag/v1.78.0)
+in that release), returns genai's error and is not recorded. A Veo operation already started on the Gemini API
+is still recorded when it is polled.
 
 ### LiteLLM
 
@@ -905,6 +915,22 @@ for pageNumber := 0; ; pageNumber++ {
     if pageNumber+1 >= page.Page.TotalPages {
         break
     }
+}
+```
+
+`GetJobOutcomeTimeline` reads a job's whole outcome timeline in one call, with no paging. It returns every value recorded for the job in time order, including values that were later replaced (`Superseded` true), followed by `expected_value` and `time_saved_minutes` where Revenium can derive them. A derived entry has `Derived` true and a `Formula` with its `Expression`, the `Inputs` it used and the `BaselineVersion`; a recorded entry has no `Formula`. A job with no recorded values returns an empty slice:
+
+```go
+timeline, err := client.GetJobOutcomeTimeline("loan-77")
+if err != nil {
+    return err
+}
+for _, entry := range timeline {
+    if entry.Formula != nil {
+        fmt.Println(entry.Key, entry.Value, entry.Formula.Expression)
+        continue
+    }
+    fmt.Println(entry.Key, entry.Value, entry.Superseded)
 }
 ```
 
@@ -1134,9 +1160,13 @@ Calls to Revenium that send usage records and job outcomes, and the cost-control
 | ---------------- | ------- |
 | Usage records and tool events, including held records resent later | `REVENIUM_API_TIMEOUT` per request (default: `10s`); `Close()` gives records still being sent this long, and never less than 10 seconds |
 | Job calls made with `jobs.JobClient` (`ReportJobOutcome`, `AmendJobOutcome`, `AppendOutcomeMetrics`, `ListJobs`, `GetJob` and the other job reads) | Fixed 10 seconds per attempt |
-| Cost-control rule fetch (with `REVENIUM_TEAM_ID` set) | Fixed 10 seconds per fetch; the first fetch runs inside `Initialize()` or a standalone constructor, and a failed fetch is tried again at the next poll (`REVENIUM_CB_POLL_INTERVAL_SECONDS`, 30 seconds by default) |
+| Cost-control rule fetch (with `REVENIUM_TEAM_ID` set) | Fixed 10 seconds per fetch; the first fetch runs in the background, `Initialize()` or a standalone constructor waits for it at most 0.75 seconds, and a failed fetch is tried again at the next poll (`REVENIUM_CB_POLL_INTERVAL_SECONDS`, 30 seconds by default) |
 
 ### Provider-Specific Variables
+
+`PERPLEXITY_API_BASE_URL`, `FAL_BASE_URL`, `FAL_QUEUE_BASE_URL`, `RUNWAY_BASE_URL` and `RUNWAY_VERSION` apply to
+`Initialize()`, not to the standalone constructors. With a standalone constructor, set `PerplexityBaseURL`,
+`FalBaseURL`, `QueueBaseURL`, `RunwayBaseURL` or `RunwayVersion` on the `Config`.
 
 | Variable                         | Provider          | Description                                         |
 | -------------------------------- | ----------------- | --------------------------------------------------- |
@@ -1198,7 +1228,7 @@ When the rules cannot be loaded, the SDK logs a warning on every poll that names
 
 ### How it works
 
-Each provider's `Initialize()` / `NewReveniumX()` constructor calls `enforcement.StartFor(cfg.Revenium)`, which returns the engine for that client's rules address, rules key and team and, on first use, boots a background poller on `/profitstream/v2/api/ai/enforcement-rules/{teamId}` every `REVENIUM_CB_POLL_INTERVAL_SECONDS` (30s by default) plus up to 5s jitter. Clients configured with the same rules address, rules key and team share one poll, which stops when the last of them is closed; clients configured for different teams each enforce only their own team's rules, so one process can serve several Revenium teams. Fetched rules are cached in memory; a `204 No Content` response caches an empty ruleset.
+Each provider's `Initialize()` / `NewReveniumX()` constructor calls `enforcement.StartFor(cfg.Revenium)`, which returns the engine for that client's rules address, rules key and team and, on first use, boots a background poller on `/profitstream/v2/api/ai/enforcement-rules/{teamId}` every `REVENIUM_CB_POLL_INTERVAL_SECONDS` (30s by default) plus up to 5s jitter. Clients configured with the same rules address, rules key and team share one poll, which stops when the last of them is closed; clients configured for different teams each enforce only their own team's rules, so one process can serve several Revenium teams. Fetched rules are cached in memory; a `204 No Content` response caches an empty ruleset. The first fetch runs in the background, and `Initialize()` / `NewReveniumX()` wait for it at most 0.75 seconds, counted from the first client created with those credentials since the last one was closed, so an unreachable Revenium holds up startup by at most 0.75 seconds for each set of credentials; when Revenium answers within that window, the first call is already checked against the rules.
 
 Before every provider call, the middleware builds an `EvalContext` with `enforcement.NewEvalContext` (subscriber id and email from `core.WithSubscriber`, or else from the `subscriber` entry of the usage metadata; product, organization, agent, task type and job type from the usage metadata, with the default organization, product and credential alias, and the job type from `REVENIUM_AGENTIC_JOB_TYPE` except on LiteLLM calls, applied when the call names none, as on its record; model and provider from the request) and checks it against the client's own engine with `Engine.Check`. Each breached rule is decided for the calling person the way the Revenium platform decides it:
 
@@ -1207,27 +1237,30 @@ Before every provider call, the middleware builds an `EvalContext` with `enforce
 - a per-person cap (`groupBy: SUBSCRIBER`) blocks only a caller whose own `groupBreakdown` entry is breached;
 - a subscriber filter compares the email when the call carries one, ignoring letter case, and the subscriber id otherwise;
 - on a call to a model the provider can serve under a dated snapshot (OpenAI chat, responses, text completions and embeddings, Anthropic messages, Grok, and LiteLLM chat routes to OpenAI, Azure, Anthropic, xAI and any route no provider pattern recognises, such as a bare `o3` or an alias the proxy's model list did not resolve), a model filter is judged against the names the platform may meter for the call, as the Python SDK judges it: `MODEL IS gpt-4.1-nano-2025-04-14` also covers a `gpt-4.1-nano` call, which OpenAI serves and the OpenAI record carries under that dated name, and so do a leading `provider/` segment, a Vertex `@` snapshot and a `-latest` tail. `IS_NOT` leaves out only a call that names its own snapshot: `MODEL IS_NOT gpt-4.1-nano` still covers a `gpt-4.1-nano` call, which may be metered under a date the rule does not name, so to exempt such a model from a cap, name its dated form and call that form. Every other call (Azure chat and text completions, recorded under the deployment name, LiteLLM routes to providers known to serve the exact name, LiteLLM embeddings, fal, Runway, Ollama, Groq, Perplexity, Google, Bedrock, OpenAI images and audio) is served and metered under exactly the name it requested, so a model filter compares that name exactly and `MODEL IS_NOT fal_ai/fal-ai/flux/dev` exempts a call to that endpoint;
-- rules where `shadowMode == true` or `action ∈ {WARN_ONLY, THROTTLE}` are logged and never block — these are observation-only client-side, server still enforces server-side throttling;
+- rules where `shadowMode == true` or `action ∈ {WARN_ONLY, THROTTLE}` are logged and never block — these are observation-only client-side, server still enforces server-side throttling. Such a rule is logged once when it is found over its limit and then at most once per rules refresh while it stays over, not on every call;
+- a limit this SDK version cannot read, or one that arrives without its id or its `breached` flag or with either set to `null`, is skipped with one warning, which gives its id and name when those can be read (a name that holds an email address is withheld), and the limits it can read still apply. Department limits have three exceptions, in which a limit skipped for either reason is called unreadable. When Revenium's department block names an unreadable limit as the one blocking a person, and Revenium lists no department limits for that person, their other department limits are not applied until it can be read. When Revenium lists several department limits for a person, the unreadable one is passed over and the next one that covers the call decides. When the unreadable limit's id cannot be read either, a department block or listed department limit that names a limit missing from the answer no longer refuses; an entry that is not a JSON object, such as `null`, does not have this effect. When a skipped limit and a readable one share an id, the readable one is used for that id;
+- a limit gets one warning when it is loaded if its action is not recognized, if it has no action, or if it has a filter this SDK cannot check. The warning changes nothing about which calls pass. A limit with an unrecognized action refuses no calls. A limit with no action, or with a filter this SDK cannot check, refuses a call only when Revenium's answer names it as the limit blocking that person. A department limit with no action, or with such a filter, works the same way and gets no warning, because Revenium decides who it covers. A limit in shadow mode, or one that is `WARN_ONLY` or `THROTTLE`, gets none of these three warnings and refuses no calls;
 - `*ErrCostLimitExceeded` is returned for the first `BLOCK` rule that fires, carrying the caller's own balance for a per-person cap or department budget.
 
-The engine fails open: fetch errors, network outages, missing team IDs, and an unreachable Revenium API all result in `Check` returning `nil` (request passes). Enforcement errors never bubble to user code as metering failures. A rules answer that arrives but cannot be read or decoded is logged at `ERROR` with the reason. A process that has not loaded the rules yet then enforces none of them; one that loaded them earlier keeps enforcing those last good rules until they are five minutes old, whatever the interval, and then allows every call until a fetch succeeds. The rule fetch asks for a gzip-compressed answer, so a team whose per-person caps list tens of thousands of people still loads in full.
+The engine fails open: fetch errors, network outages, missing team IDs, and an unreachable Revenium API all result in `Check` returning `nil` (request passes). Enforcement errors never bubble to user code as metering failures. A rules answer that arrives but cannot be read or decoded is logged at `ERROR` with the reason. A `200` answer with no list of rules (`null`, for example) is a failed refresh, so loaded rules stay in force until they are five minutes old. Calls made while the first fetch is still pending pass, and its rules apply as soon as it completes, without waiting for the next poll. A process that has not loaded the rules yet then enforces none of them; one that loaded them earlier keeps enforcing those last good rules until they are five minutes old, whatever the interval, and then allows every call until a fetch succeeds. The rule fetch asks for a gzip-compressed answer, so a team whose per-person caps list tens of thousands of people still loads in full.
 
 ### Error shape
 
 ```go
 type ErrCostLimitExceeded struct {
-    RuleID       string       // numeric server ruleId, stringified for Node SDK parity
-    RuleName     string       // server-provided human-readable rule name
-    Threshold    float64      // rule limit
-    CurrentValue float64      // subscriber's metered value at block time
-    PeriodType   string       // DAILY / WEEKLY / MONTHLY / QUARTERLY
-    Action       Action       // always BLOCK today; retained for future hard-stop actions
-    Context      EvalContext  // subscriberId / productName / model / provider at call time
-    MetricType   string       // what the rule measures: TOTAL_COST, TOKEN_COUNT, ...; empty means cost or unknown
+    RuleID           string       // numeric server ruleId, stringified for Node SDK parity
+    RuleName         string       // server-provided human-readable rule name
+    Threshold        float64      // limit that applies to the caller: their own limit under a per-person budget, else the rule limit
+    ThresholdUnknown bool         // true for an own-numbers budget with no published own limit; Threshold is then not a limit
+    CurrentValue     float64      // subscriber's metered value at block time
+    PeriodType       string       // DAILY / WEEKLY / MONTHLY / QUARTERLY
+    Action           Action       // always BLOCK today; retained for future hard-stop actions
+    Context          EvalContext  // subscriberId / productName / model / provider at call time
+    MetricType       string       // what the rule measures: TOTAL_COST, TOKEN_COUNT, ...; empty means cost or unknown
 }
 ```
 
-`Error()` states the values in the rule's own unit: `cost limit exceeded: $150.00 of $100.00 MONTHLY reached (rule 42)` for a cost rule, `usage limit exceeded: 90 of 82.5 tokens DAILY reached (rule 83302)` for a token rule. Read `MetricType` before formatting `Threshold` or `CurrentValue` yourself: only cost rules hold dollars. `MetricType` is empty, and the message uses dollars, when a department budget blocks the caller through a rule missing from the rules payload: Revenium does not send that rule's metric, and `Threshold` is 0. Match blocks with `errors.As`, not with the text of the message.
+`Error()` states the values in the rule's own unit: `cost limit exceeded: $150.00 of $100.00 MONTHLY reached (rule 42)` for a cost rule, `usage limit exceeded: 90 of 82.5 tokens DAILY reached (rule 83302)` for a token rule. Read `MetricType` before formatting `Threshold` or `CurrentValue` yourself: only cost rules hold dollars. Under a per-person budget, `Threshold` is the caller's own limit when Revenium publishes it, and the rule limit when it does not. The one exception is a budget that counts only each person's own numbers: its rule limit is not a limit, so when Revenium does not publish the caller's own limit, `ThresholdUnknown` is `true` and the message leaves the limit out: `cost limit exceeded: $150.00 MONTHLY reached (rule 42)`. A published limit of 0 is a real limit, so read `ThresholdUnknown`, never a zero `Threshold`, to tell the two apart. `MetricType` is empty, and the message uses dollars, when a department budget blocks the caller through a rule missing from the rules payload: Revenium does not send that rule's metric, and `Threshold` is the caller's own limit when Revenium sends one, with `ThresholdUnknown` set otherwise. Match blocks with `errors.As`, not with the text of the message.
 
 Recover the structured fields with `errors.As`:
 
@@ -1253,7 +1286,7 @@ const (
 )
 ```
 
-`shadowMode: true` on any rule (including `action: BLOCK`) downgrades it to observation-only for this SDK — the rule is logged but never throws. This matches the Node SDK semantics so a rule can be safely rolled out in shadow mode before flipping to enforcement.
+`shadowMode: true` on any rule (including `action: BLOCK`) downgrades it to observation-only for this SDK — the rule is logged but never throws. The never-throws behaviour matches the Node SDK, so a rule can be safely rolled out in shadow mode before flipping to enforcement. The log line is written once when the rule is found over its limit and then at most once per rules refresh while it stays over; for a per-person cap it carries the values of the first caller found over the limit after each refresh.
 
 ### End-to-end example
 

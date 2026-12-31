@@ -21,8 +21,11 @@ type ErrCostLimitExceeded struct {
 	RuleID string
 	// RuleName is the human-readable rule name when the server provides one.
 	RuleName string
-	// Threshold is the rule's configured limit.
-	Threshold float64
+	// Threshold is the limit that applies to the caller: their own limit under
+	// a per-person budget when Revenium publishes one, the rule's configured
+	// limit otherwise. It is not a limit when ThresholdUnknown is set.
+	Threshold        float64
+	ThresholdUnknown bool
 	// CurrentValue is the subscriber's metered value at the moment of the block.
 	CurrentValue float64
 	// PeriodType is the rule's billing window (DAILY / WEEKLY / MONTHLY /
@@ -48,12 +51,19 @@ func (e *ErrCostLimitExceeded) Error() string {
 	if period == "" {
 		period = "limit"
 	}
-	if isMoneyMetric(e.MetricType) {
-		return fmt.Sprintf("cost limit exceeded: $%.2f of $%.2f %s reached (rule %s)",
-			e.CurrentValue, e.Threshold, period, e.RuleID)
+	kind, format, unit := "cost", formatDollars, ""
+	if !isMoneyMetric(e.MetricType) {
+		kind, format, unit = "usage", formatQuantity, " "+metricUnit(e.MetricType)
 	}
-	return fmt.Sprintf("usage limit exceeded: %s of %s %s %s reached (rule %s)",
-		formatQuantity(e.CurrentValue), formatQuantity(e.Threshold), metricUnit(e.MetricType), period, e.RuleID)
+	reached := format(e.CurrentValue)
+	if !e.ThresholdUnknown {
+		reached += " of " + format(e.Threshold)
+	}
+	return fmt.Sprintf("%s limit exceeded: %s%s %s reached (rule %s)", kind, reached, unit, period, e.RuleID)
+}
+
+func formatDollars(value float64) string {
+	return fmt.Sprintf("$%.2f", value)
 }
 
 func formatQuantity(value float64) string {

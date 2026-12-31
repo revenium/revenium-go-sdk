@@ -37,12 +37,9 @@ type lease struct {
 	released     atomic.Bool
 }
 
-// registration is one running poller and the gate that later Start calls
-// for the same credentials wait on until its initial fetch is done.
 type registration struct {
 	key     engineKey
 	poller  *poller
-	ready   chan struct{}
 	leases  int
 	started uint64
 }
@@ -56,9 +53,9 @@ var (
 
 // Start takes a lease on the rules for these credentials, starting their
 // background polling unless it is already running. Call Release on the
-// returned Engine when the client is closed. The initial rule fetch runs
-// outside the registry lock, so a slow team never delays another team's
-// Start; a concurrent Start for the same credentials waits for that fetch.
+// returned Engine when the client is closed. Start waits at most 750ms for
+// the initial rule fetch; calls pass while it is pending and its rules apply
+// as soon as it completes.
 // If teamID is empty, the engine is returned with an empty cache and no
 // background polling — a single warning is logged so operators know why
 // client-side enforcement is inactive for that client.
@@ -66,11 +63,9 @@ func Start(baseURL, apiKey, teamID string) *Engine {
 	key := engineKey{baseURL: core.RulesAddress(baseURL), apiKey: apiKey, teamID: teamID}
 	e, reg, owner := register(key)
 	if owner {
-		defer close(reg.ready)
 		reg.poller.boot()
-	} else {
-		<-reg.ready
 	}
+	reg.poller.awaitFirstFetch()
 	return e
 }
 
@@ -81,7 +76,7 @@ func register(key engineKey) (*Engine, *registration, bool) {
 	reg, running := registrations[key]
 	if !running {
 		registered++
-		reg = &registration{key: key, poller: newPoller(key), ready: make(chan struct{}), started: registered}
+		reg = &registration{key: key, poller: newPoller(key), started: registered}
 		registrations[key] = reg
 		for held := range unreleased[key] {
 			held.registration = reg

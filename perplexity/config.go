@@ -59,12 +59,9 @@ func (c *Config) loadFromEnv() error {
 		c.PerplexityAPIKey = os.Getenv("PERPLEXITY_API_KEY")
 	}
 	if c.PerplexityBaseURL == "" {
-		perplexityBase := os.Getenv("PERPLEXITY_API_BASE_URL")
-		if perplexityBase == "" {
-			perplexityBase = defaultPerplexityBaseURL
-		}
-		c.PerplexityBaseURL = perplexityBase
+		c.PerplexityBaseURL = os.Getenv("PERPLEXITY_API_BASE_URL")
 	}
+	c.applyDefaultAddress()
 
 	programmaticBaseURL := ""
 	if c.Revenium != nil {
@@ -85,6 +82,12 @@ func (c *Config) loadFromEnv() error {
 
 	core.Debug("Configuration loaded from environment")
 	return nil
+}
+
+func (c *Config) applyDefaultAddress() {
+	if c.PerplexityBaseURL == "" {
+		c.PerplexityBaseURL = defaultPerplexityBaseURL
+	}
 }
 
 func (c *Config) Validate() error {

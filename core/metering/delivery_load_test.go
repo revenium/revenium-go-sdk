@@ -115,7 +115,8 @@ func TestSend_SlowReveniumNeverGetsMoreConnectionsThanTheCap(t *testing.T) {
 	assert.LessOrEqual(t, peakFlight, deliveryWorkers)
 }
 
-func TestSend_SustainedOutageCostsAboutOneRequestPerRecordBeforeTheBreakerOpens(t *testing.T) {
+func TestSend_SustainedOutageRetriesOnlyUntilTheBreakerOpens(t *testing.T) {
+	maxRetriesBeforeTheBreakerOpens := resilience.DeliveryCircuitBreakerConfig().FailureThreshold - 1
 	for _, code := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			resilience.ResetCircuitBreakers()
@@ -130,7 +131,7 @@ func TestSend_SustainedOutageCostsAboutOneRequestPerRecordBeforeTheBreakerOpens(
 
 			requests, distinct, _, _ := stub.counts()
 			require.Greater(t, distinct, 0)
-			assert.LessOrEqual(t, float64(requests)/float64(distinct), 1.5, "requests=%d distinct=%d", requests, distinct)
+			assert.LessOrEqual(t, requests-distinct, maxRetriesBeforeTheBreakerOpens, "requests=%d distinct=%d", requests, distinct)
 			assert.Equal(t, resilience.StateOpen, client.CircuitBreakerState())
 			assert.Equal(t, 200, client.buffer.Undelivered(), "nothing is lost while Revenium is down")
 		})

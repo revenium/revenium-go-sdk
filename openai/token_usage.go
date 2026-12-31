@@ -57,15 +57,28 @@ func twelveHourCacheWrites(details responses.ResponseUsageInputTokensDetails) *i
 	return raw.CacheWriteTokensDetails.TTL12hTokens
 }
 
+func bridgedTwelveHourCacheWrites(details openai.CompletionUsagePromptTokensDetails) *int64 {
+	var raw struct {
+		CacheCreationTokenDetails struct {
+			Ephemeral12hInputTokens *int64 `json:"ephemeral_12h_input_tokens"`
+		} `json:"cache_creation_token_details"`
+	}
+	if json.Unmarshal([]byte(details.RawJSON()), &raw) != nil {
+		return nil
+	}
+	return raw.CacheCreationTokenDetails.Ephemeral12hInputTokens
+}
+
 func chatTokenUsage(usage openai.CompletionUsage) tokenUsage {
 	return tokenUsage{
-		prompt:       usage.PromptTokens,
-		output:       usage.CompletionTokens,
-		total:        usage.TotalTokens,
-		reasoning:    usage.CompletionTokensDetails.ReasoningTokens,
-		cacheRead:    usage.PromptTokensDetails.CachedTokens,
-		cacheWrite:   usage.PromptTokensDetails.CacheWriteTokens,
-		reportedCost: xaiReportedCostUSD(usage.JSON.ExtraFields),
+		prompt:        usage.PromptTokens,
+		output:        usage.CompletionTokens,
+		total:         usage.TotalTokens,
+		reasoning:     usage.CompletionTokensDetails.ReasoningTokens,
+		cacheRead:     usage.PromptTokensDetails.CachedTokens,
+		cacheWrite:    usage.PromptTokensDetails.CacheWriteTokens,
+		cacheWrite12h: metering.TwelveHourShareOfCacheWrite(bridgedTwelveHourCacheWrites(usage.PromptTokensDetails), usage.PromptTokensDetails.CacheWriteTokens),
+		reportedCost:  xaiReportedCostUSD(usage.JSON.ExtraFields),
 	}
 }
 
@@ -77,7 +90,7 @@ func responseTokenUsage(usage responses.ResponseUsage) tokenUsage {
 		reasoning:     usage.OutputTokensDetails.ReasoningTokens,
 		cacheRead:     usage.InputTokensDetails.CachedTokens,
 		cacheWrite:    usage.InputTokensDetails.CacheWriteTokens,
-		cacheWrite12h: twelveHourCacheWrites(usage.InputTokensDetails),
+		cacheWrite12h: metering.TwelveHourShareOfCacheWrite(twelveHourCacheWrites(usage.InputTokensDetails), usage.InputTokensDetails.CacheWriteTokens),
 		reportedCost:  xaiReportedCostUSD(usage.JSON.ExtraFields),
 	}
 }

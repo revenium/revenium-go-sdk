@@ -156,12 +156,12 @@ func TestInitialize_RacingLoserReleasesItsEnforcementLease(t *testing.T) {
 	go func() { probe <- IsInitialized() }()
 	select {
 	case installed := <-probe:
-		assert.False(t, installed, "the winner is still fetching rules")
+		assert.False(t, installed, "the winner is still waiting for the first rule fetch")
 	case <-time.After(2 * time.Second):
 		close(releaseFetch)
 		<-winner
 		<-loser
-		t.Fatal("IsInitialized must not block while the initial rule fetch is in flight")
+		t.Fatal("IsInitialized must not block while setup waits for the first rule fetch")
 	}
 
 	close(releaseFetch)
@@ -176,35 +176,7 @@ func TestInitialize_RacingLoserReleasesItsEnforcementLease(t *testing.T) {
 		"resetting the installed client must drop the team's poll; a leaked loser lease keeps it alive")
 }
 
-func TestGenerateVideo_PerPersonCapBlocksBeforeSubmission(t *testing.T) {
-	enforcement.Stop()
-	t.Cleanup(enforcement.Stop)
-	provider := newGeminiStub(t)
-	rules := testutil.NewMockRulesServer()
-	t.Cleanup(rules.Close)
-	metering := testutil.NewMockMeteringServer()
-	t.Cleanup(metering.Close)
-	rules.SetPayload("team-a", `{"rules": [{"ruleId": 7, "name": "per-dev", "metricType": "TOTAL_COST", "threshold": 50,
-		"currentValue": 61, "breached": true, "shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER",
-		"filters": [{"dimension": "PROVIDER", "operator": "IS", "value": "GOOGLE_AI"}],
-		"groupBreakdown": [
-			{"groupValue": "alice@example.com", "currentValue": 61, "breached": true},
-			{"groupValue": "bob@example.com", "currentValue": 3, "breached": false}]}]}`)
-
-	models := newEnforcedGoogle(t, rules.URL(), metering.URL(), "team-a").Models()
-	var ece *enforcement.ErrCostLimitExceeded
-
-	_, err := models.GenerateVideo(asSubscriber("alice@example.com"), "veo-3.0-generate-001", "a sunrise", nil, nil)
-	require.True(t, errors.As(err, &ece), "alice's video should be blocked, got %v", err)
-	_, err = models.GenerateVideoFromSource(asSubscriber("alice@example.com"), "veo-3.0-generate-001", &genai.GenerateVideosSource{Prompt: "a sunrise"}, nil)
-	require.True(t, errors.As(err, &ece), "alice's video from source should be blocked, got %v", err)
-	assert.Equal(t, int32(0), provider.hits.Load(), "a blocked video never reaches Google")
-
-	_, _ = models.GenerateVideo(asSubscriber("bob@example.com"), "veo-3.0-generate-001", "a sunrise", nil, nil)
-	assert.Equal(t, int32(1), provider.hits.Load(), "an unblocked video is submitted")
-}
-
-func TestEmbeddingAndImageCalls_PerPersonCapBlocksBeforeTheRequest(t *testing.T) {
+func TestEmbeddingImageAndVideoCalls_PerPersonCapBlocksBeforeTheRequest(t *testing.T) {
 	calls := map[string]func(m *ModelsInterface, ctx context.Context) error{
 		"CreateEmbedding": func(m *ModelsInterface, ctx context.Context) error {
 			_, err := m.CreateEmbedding(ctx, "text-embedding-005", genai.Text("hi"), nil)
@@ -220,6 +192,14 @@ func TestEmbeddingAndImageCalls_PerPersonCapBlocksBeforeTheRequest(t *testing.T)
 		},
 		"UpscaleImage": func(m *ModelsInterface, ctx context.Context) error {
 			_, err := m.UpscaleImage(ctx, "imagen-4.0-upscale-preview", &genai.Image{ImageBytes: []byte("png"), MIMEType: "image/png"}, "x2", nil)
+			return err
+		},
+		"GenerateVideo": func(m *ModelsInterface, ctx context.Context) error {
+			_, err := m.GenerateVideo(ctx, vertexVeoModel, "a sunrise", nil, nil)
+			return err
+		},
+		"GenerateVideoFromSource": func(m *ModelsInterface, ctx context.Context) error {
+			_, err := m.GenerateVideoFromSource(ctx, vertexVeoModel, &genai.GenerateVideosSource{Prompt: "a sunrise"}, nil)
 			return err
 		},
 	}

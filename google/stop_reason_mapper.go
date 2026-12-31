@@ -48,6 +48,8 @@ func MapGoogleFinishReason(finishReason genai.FinishReason, defaultReason core.R
 		"PROHIBITED_CONTENT",
 		"SPII",
 		"MODEL_ARMOR",
+		"ESCALATION",
+		"PUP_LIMITED_DISABLED",
 		"IMAGE_SAFETY",
 		"IMAGE_PROHIBITED_CONTENT",
 		"IMAGE_RECITATION":
@@ -56,6 +58,8 @@ func MapGoogleFinishReason(finishReason genai.FinishReason, defaultReason core.R
 	// Function call errors (map to ERROR)
 	case "MALFORMED_FUNCTION_CALL",
 		"UNEXPECTED_TOOL_CALL",
+		"MALFORMED_RESPONSE",
+		"MISSING_THOUGHT_SIGNATURE",
 		"NO_IMAGE":
 		return core.StopReasonError
 

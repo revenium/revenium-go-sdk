@@ -14,6 +14,7 @@ import (
 	"github.com/revenium/revenium-go-sdk/core/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genai"
 )
 
 func newPollerAgainst(t *testing.T, provider Provider, submitter *stubbedClient) *stubbedClient {
@@ -25,39 +26,48 @@ func newPollerAgainst(t *testing.T, provider Provider, submitter *stubbedClient)
 }
 
 func TestVeoPolledByAnotherClientIsRecordedOnceByThePoller(t *testing.T) {
-	cases := []struct {
-		provider    Provider
-		model       string
-		recordModel string
-		operation   string
-		stub        *veoStub
-	}{
-		{ProviderGoogleAI, geminiVeoModel, geminiVeoModel, geminiVeoOperation, geminiVeo(2)},
-		{ProviderVertexAI, vertexVeoModel, "vertex_ai/" + vertexVeoModel, vertexVeoOperation, vertexVeo()},
-	}
-	for _, tc := range cases {
-		t.Run(tc.provider.String(), func(t *testing.T) {
-			submitter := newStubbedClient(t, tc.provider, tc.stub.handle)
-			op, err := submitter.client.Models().GenerateVideo(context.Background(), tc.model, "a cat surfing", nil, nil)
-			require.NoError(t, err)
+	submitter := newStubbedClient(t, ProviderVertexAI, vertexVeo(2).handle)
+	op, err := submitter.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
+	require.NoError(t, err)
 
-			poller := newPollerAgainst(t, tc.provider, submitter)
-			pollCtx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "worker-trace"})
-			for !op.Done {
-				op, err = poller.client.GetGenaiClient().Operations.GetVideosOperation(pollCtx, op, nil)
-				require.NoError(t, err)
-			}
-			_, err = poller.client.GetGenaiClient().Operations.GetVideosOperation(pollCtx, op, nil)
-			require.NoError(t, err)
-
-			videos := float64(len(op.Response.GeneratedVideos))
-			record := singleRecord(t, poller)
-			assertVideoRecord(t, record, tc.recordModel, veoDefaultClipSeconds*videos)
-			assert.Equal(t, "worker-trace", record["traceId"])
-			assert.Equal(t, operationTransactionID(tc.operation), record["transactionId"])
-			assert.Empty(t, submitter.records(t), "the submitting client never saw the video finish")
-		})
+	poller := newPollerAgainst(t, ProviderVertexAI, submitter)
+	pollCtx := core.WithUsageMetadata(context.Background(), map[string]interface{}{"traceId": "worker-trace"})
+	for !op.Done {
+		op, err = poller.client.GetGenaiClient().Operations.GetVideosOperation(pollCtx, op, nil)
+		require.NoError(t, err)
 	}
+	_, err = poller.client.GetGenaiClient().Operations.GetVideosOperation(pollCtx, op, nil)
+	require.NoError(t, err)
+
+	record := singleRecord(t, poller)
+	assertVideoRecord(t, record, vertexVeoRecordModel, veoDefaultClipSeconds*2)
+	assert.Equal(t, "worker-trace", record["traceId"])
+	assert.Equal(t, operationTransactionID(vertexVeoOperation), record["transactionId"])
+	assert.Empty(t, submitter.records(t), "the submitting client never saw the video finish")
+}
+
+func TestGeminiVeoOperationStartedEarlierIsRecordedByItsPoller(t *testing.T) {
+	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(2).handle)
+
+	pollLikeGoogleDocs(t, c, &genai.GenerateVideosOperation{Name: geminiVeoOperation})
+
+	record := singleRecord(t, c)
+	assertVideoRecord(t, record, geminiVeoModel, veoDefaultClipSeconds*2)
+	assert.Equal(t, "gemini", record["provider"])
+	assert.Equal(t, operationTransactionID(geminiVeoOperation), record["transactionId"])
+}
+
+func TestGeminiVeoOperationStartedEarlierIsRecordedWhenAwaited(t *testing.T) {
+	fastVideoPolling(t)
+	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+
+	_, err := c.client.Models().WaitForVideo(context.Background(), geminiVeoModel, &genai.GenerateVideosOperation{Name: geminiVeoOperation}, "generation", secondsOf(4))
+	require.NoError(t, err)
+
+	record := singleRecord(t, c)
+	assertVideoRecord(t, record, geminiVeoModel, 4)
+	assert.Equal(t, "gemini", record["provider"])
+	assert.Equal(t, operationTransactionID(geminiVeoOperation), record["transactionId"])
 }
 
 func TestVeoRecordedByTheSubmitterAndAPollerSharesItsIdsWhateverEitherCallerSet(t *testing.T) {
@@ -74,14 +84,14 @@ func TestVeoRecordedByTheSubmitterAndAPollerSharesItsIdsWhateverEitherCallerSet(
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fastVideoPolling(t)
-			submitter := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+			submitter := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 			submitCtx := core.WithUsageMetadata(context.Background(), tc.submitterMetadata)
-			op, err := submitter.client.Models().GenerateVideo(submitCtx, geminiVeoModel, "a cat surfing", nil, secondsOf(4))
+			op, err := submitter.client.Models().GenerateVideo(submitCtx, vertexVeoModel, "a cat surfing", nil, secondsOf(4))
 			require.NoError(t, err)
-			poller := newPollerAgainst(t, ProviderGoogleAI, submitter)
+			poller := newPollerAgainst(t, ProviderVertexAI, submitter)
 			pollCtx := core.WithUsageMetadata(context.Background(), tc.pollerMetadata)
 			waitInSubmitter := func() {
-				_, err := submitter.client.Models().WaitForVideo(submitCtx, geminiVeoModel, op, "", nil)
+				_, err := submitter.client.Models().WaitForVideo(submitCtx, vertexVeoModel, op, "", nil)
 				require.NoError(t, err)
 			}
 			pollInPoller := func() {
@@ -100,7 +110,7 @@ func TestVeoRecordedByTheSubmitterAndAPollerSharesItsIdsWhateverEitherCallerSet(
 				pollInPoller()
 			}
 
-			operationID := operationTransactionID(geminiVeoOperation)
+			operationID := operationTransactionID(vertexVeoOperation)
 			for _, side := range []*stubbedClient{submitter, poller} {
 				assert.Equal(t, operationID, singleRecord(t, side)["transactionId"])
 				assert.Equal(t, operationID, side.revenium.GetRequests()[0].Headers.Get("Idempotency-Key"))
@@ -115,18 +125,18 @@ func TestVeoRecordedByTheSubmitterAndAPollerSharesItsIdsWhateverEitherCallerSet(
 }
 
 func TestVeoFailurePolledByAnotherClientIsRecordedOnceAsError(t *testing.T) {
-	submitter := newStubbedClient(t, ProviderGoogleAI, failedVeo().handle)
-	op, err := submitter.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, nil)
+	submitter := newStubbedClient(t, ProviderVertexAI, failedVeo().handle)
+	op, err := submitter.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, nil)
 	require.NoError(t, err)
 
-	poller := newPollerAgainst(t, ProviderGoogleAI, submitter)
+	poller := newPollerAgainst(t, ProviderVertexAI, submitter)
 	for !op.Done {
 		op, err = poller.client.GetGenaiClient().Operations.GetVideosOperation(context.Background(), op, nil)
 		require.NoError(t, err)
 	}
 
 	record := singleRecord(t, poller)
-	assert.Equal(t, geminiVeoModel, record["model"])
+	assert.Equal(t, vertexVeoRecordModel, record["model"])
 	assert.Equal(t, "ERROR", record["stopReason"])
 	assert.Equal(t, 0.0, record["durationSeconds"])
 }
@@ -220,13 +230,13 @@ func TestVeoModelOfOperation(t *testing.T) {
 }
 
 func TestVeoSubmittedAndPolledByOneClientKeepsTheRequestedLength(t *testing.T) {
-	c := newStubbedClient(t, ProviderGoogleAI, geminiVeo(1).handle)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
 
-	op, err := c.client.Models().GenerateVideo(context.Background(), geminiVeoModel, "a cat surfing", nil, secondsOf(4))
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, secondsOf(4))
 	require.NoError(t, err)
 	pollLikeGoogleDocs(t, c, op)
 
-	assertVideoRecord(t, singleRecord(t, c), geminiVeoModel, 4)
+	assertVideoRecord(t, singleRecord(t, c), vertexVeoRecordModel, 4)
 }
 
 func TestReadmeSaysWhichProcessRecordsAVeoVideo(t *testing.T) {
@@ -236,4 +246,16 @@ func TestReadmeSaysWhichProcessRecordsAVeoVideo(t *testing.T) {
 
 	assert.Contains(t, text, "the polling process records it")
 	assert.Contains(t, text, "is recorded at 8 seconds per video; to record the requested length there, wait with `WaitForVideo()`")
+}
+
+func TestReadmeSaysVeoRunsOnVertexAIFromGenaiV178(t *testing.T) {
+	for _, document := range []string{"README.md", "llms-full.txt"} {
+		content, err := os.ReadFile(filepath.Join("..", document))
+		require.NoError(t, err)
+		text := strings.Join(strings.Fields(string(content)), " ")
+
+		assert.Contains(t, text, "| `Models().GenerateVideo()` / `GenerateVideoFromSource()` | Veo video generation on Vertex AI, returns the long-running operation |", document)
+		assert.Contains(t, text, "from genai v1.78.0, `GenerateVideo()` and `GenerateVideoFromSource()` on the Gemini API", document)
+		assert.Contains(t, text, "returns genai's error and is not recorded. A Veo operation already started on the Gemini API is still recorded when it is polled.", document)
+	}
 }
