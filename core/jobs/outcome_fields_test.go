@@ -443,6 +443,106 @@ func TestGetJobOutcomeHistory_ReadsThePlatformsHistoryRows(t *testing.T) {
 	assert.Equal(t, "late correction", *history[1].Reason)
 }
 
+func TestGetJobOutcomeTimeline_ReadsRecordedAndDerivedEntries(t *testing.T) {
+	script, client := newScriptedServer(t, answer(http.StatusOK, `[`+
+		`{"timestamp":"2026-12-01T10:00:00Z","key":"units","value":12,"provenance":"MEASURED","recordedBy":"rev_sk_1",`+
+		`"reason":"recount","source":"api","derived":false,"superseded":true,"formula":null},`+
+		`{"timestamp":"2026-12-01T11:00:00Z","key":"time_saved_minutes","value":180,"provenance":"DERIVED","recordedBy":"revenium",`+
+		`"reason":null,"source":"pre_ai_baseline","derived":true,"superseded":false,"formula":{"expression":"units × baseline minutes per unit",`+
+		`"inputs":[{"name":"units","value":12,"unit":"loans","provenance":"MEASURED"},`+
+		`{"name":"baselineMinutesPerUnit","value":15,"unit":"minutes","provenance":"SIGNED_OFF"}],"baselineVersion":2}}]`))
+
+	timeline, err := client.GetJobOutcomeTimeline("loan-77")
+
+	require.NoError(t, err)
+	requests := script.recorded()
+	require.Len(t, requests, 1)
+	assert.Equal(t, http.MethodGet, requests[0].method)
+	assert.Equal(t, "/profitstream/v2/api/jobs/loan-77/outcome/timeline", requests[0].path)
+	assert.Equal(t, "team-123", requests[0].query.Get("teamId"))
+	assert.Equal(t, []JobOutcomeTimelineEntry{
+		{
+			Timestamp:  time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+			Key:        "units",
+			Value:      12,
+			Provenance: MetricMeasured,
+			RecordedBy: "rev_sk_1",
+			Reason:     ptr("recount"),
+			Source:     "api",
+			Superseded: true,
+		},
+		{
+			Timestamp:  time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC),
+			Key:        "time_saved_minutes",
+			Value:      180,
+			Provenance: MetricDerived,
+			RecordedBy: "revenium",
+			Source:     "pre_ai_baseline",
+			Derived:    true,
+			Formula: &JobFormula{
+				Expression: "units × baseline minutes per unit",
+				Inputs: []JobFormulaInput{
+					{Name: "units", Value: 12, Unit: ptr("loans"), Provenance: "MEASURED"},
+					{Name: "baselineMinutesPerUnit", Value: 15, Unit: ptr("minutes"), Provenance: "SIGNED_OFF"},
+				},
+				BaselineVersion: ptr(2),
+			},
+		},
+	}, timeline)
+}
+
+func TestGetJobOutcomeTimeline_EmptyTimelineIsAnEmptySlice(t *testing.T) {
+	_, client := newScriptedServer(t, answer(http.StatusOK, `[]`))
+
+	timeline, err := client.GetJobOutcomeTimeline("loan-77")
+
+	require.NoError(t, err)
+	assert.Equal(t, []JobOutcomeTimelineEntry{}, timeline)
+}
+
+func TestGetJobOutcomeTimeline_RejectsAnEmptyOrNullBody(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "null body", body: "null"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, client := newScriptedServer(t, answer(http.StatusOK, tc.body))
+
+			timeline, err := client.GetJobOutcomeTimeline("loan-77")
+
+			require.Error(t, err)
+			assert.True(t, core.IsMeteringError(err))
+			assert.Contains(t, err.Error(), "loan-77")
+			assert.Nil(t, timeline)
+		})
+	}
+}
+
+func TestGetJobOutcomeTimeline_DiscardsAFailedAttemptsFields(t *testing.T) {
+	_, client := newScriptedServer(t,
+		answer(http.StatusOK, `[{"key":"units","reason":"stale","formula":{"expression":"stale"},"value":"bad"}]`),
+		answer(http.StatusOK, `[{"key":"units","value":12}]`))
+
+	timeline, err := client.GetJobOutcomeTimeline("loan-77")
+
+	require.NoError(t, err)
+	assert.Equal(t, []JobOutcomeTimelineEntry{{Key: "units", Value: 12}}, timeline)
+}
+
+func TestGetJobOutcomeTimeline_RejectsAnEmptyJobID(t *testing.T) {
+	script, client := newScriptedServer(t, answer(http.StatusOK, `[]`))
+
+	_, err := client.GetJobOutcomeTimeline("")
+
+	require.Error(t, err)
+	assert.True(t, core.IsValidationError(err))
+	assert.Empty(t, script.recorded())
+}
+
 func TestListOutcomeMetrics_ReadsOnePageOfRecordedValues(t *testing.T) {
 	script, client := newScriptedServer(t, answer(http.StatusOK, `{"_embedded":{"jobOutcomeMetricResourceList":[`+
 		`{"key":"quality_rate","value":0.7,"provenance":"SELF_REPORTED","recordedBy":"rev_sk_1","source":"api","recordedAt":"2026-12-01T10:00:00Z","active":false},`+
@@ -833,6 +933,10 @@ var reads = map[string]func(*JobClient) error{
 	},
 	"GetJobOutcomeHistory": func(c *JobClient) error {
 		_, err := c.GetJobOutcomeHistory("loan-77")
+		return err
+	},
+	"GetJobOutcomeTimeline": func(c *JobClient) error {
+		_, err := c.GetJobOutcomeTimeline("loan-77")
 		return err
 	},
 	"ListOutcomeMetrics": func(c *JobClient) error {

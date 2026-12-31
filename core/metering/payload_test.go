@@ -324,3 +324,28 @@ func TestPayloadBuilder_InferenceGeoReachesCompletionRecordsOnly(t *testing.T) {
 		assert.Equal(t, want, m["inferenceGeo"], op)
 	}
 }
+
+func TestTwelveHourShareOfCacheWrite(t *testing.T) {
+	count := func(n int64) *int64 { return &n }
+
+	for name, tc := range map[string]struct {
+		share   *int64
+		written int64
+		want    *int64
+	}{
+		"part of the write":       {share: count(1000), written: 1500, want: count(1000)},
+		"none of the write":       {share: count(0), written: 1500, want: count(0)},
+		"the whole write":         {share: count(1500), written: 1500, want: count(1500)},
+		"not reported":            {written: 1500},
+		"larger than the write":   {share: count(1501), written: 1500},
+		"negative":                {share: count(-1), written: 1500},
+		"zero, nothing written":   {share: count(0)},
+		"share, nothing written":  {share: count(1000)},
+		"zero, negative write":    {share: count(0), written: -1},
+		"negative on both counts": {share: count(-2), written: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, TwelveHourShareOfCacheWrite(tc.share, tc.written))
+		})
+	}
+}

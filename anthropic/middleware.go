@@ -24,6 +24,7 @@ type ReveniumAnthropic struct {
 	mu       sync.RWMutex
 	metering *metering.MeteringClient
 	enforcer *enforcement.Engine
+	bedrock  bedrockSetup
 }
 
 var sharedClient = core.NewSharedClient("NewReveniumAnthropic", func(c *ReveniumAnthropic) *core.ReveniumConfig { return c.config.Revenium })
@@ -256,7 +257,7 @@ func (m *MessagesInterface) createMessageBedrock(ctx context.Context, params ant
 		return nil, err
 	}
 
-	bedrockAdapter, err := NewBedrockAdapter(m.config)
+	bedrockAdapter, err := m.parent.bedrock.adapterFor(m.config)
 	if err != nil {
 		return m.bedrockFailed(ctx, params, metadata, nil, err)
 	}
@@ -270,6 +271,7 @@ func (m *MessagesInterface) createMessageBedrock(ctx context.Context, params ant
 		} else {
 			resp, bedrockErr = bedrockAdapter.CreateMessage(ctx, params)
 		}
+		m.parent.bedrock.dropIfUnusable(bedrockAdapter, bedrockErr)
 		return bedrockErr
 	}, nil)
 
@@ -322,7 +324,7 @@ func (m *MessagesInterface) createMessageStreamBedrock(ctx context.Context, para
 		return nil, err
 	}
 
-	bedrockAdapter, err := NewBedrockAdapter(m.config)
+	bedrockAdapter, err := m.parent.bedrock.adapterFor(m.config)
 	if err != nil {
 		return m.bedrockStreamFailed(ctx, params, metadata, nil, err)
 	}
@@ -338,6 +340,7 @@ func (m *MessagesInterface) createMessageStreamBedrock(ctx context.Context, para
 		} else {
 			stream, bedrockErr = bedrockAdapter.CreateMessageStream(ctx, params)
 		}
+		m.parent.bedrock.dropIfUnusable(bedrockAdapter, bedrockErr)
 		return bedrockErr
 	}, nil)
 

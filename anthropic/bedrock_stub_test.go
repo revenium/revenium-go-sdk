@@ -116,7 +116,6 @@ func (s *bedrockStub) serve(w http.ResponseWriter, r *http.Request) {
 
 func writeEventStream(w http.ResponseWriter, events []bedrockEvent) {
 	w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
-	w.WriteHeader(http.StatusOK)
 	encoder := eventstream.NewEncoder()
 	for _, event := range events {
 		var headers eventstream.Headers

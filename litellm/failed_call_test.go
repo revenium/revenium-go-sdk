@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/revenium/revenium-go-sdk/core"
 	"github.com/revenium/revenium-go-sdk/core/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,4 +234,46 @@ func rejectedCallRecord(t *testing.T, captureHeader string, stream bool) map[str
 	}
 	require.Error(t, err)
 	return onlyRecord(t, r, mock)
+}
+
+func TestCachedStreamThatBreaks_IsRecordedAsAnErrorAtNoCost(t *testing.T) {
+	t.Setenv("REVENIUM_CAPTURE_ERROR_MESSAGES", "")
+	t.Setenv("REVENIUM_CAPTURE_PROMPTS", "")
+	const callersID = "order-1234"
+	for name, metadata := range map[string]map[string]interface{}{
+		"no caller id":            nil,
+		"caller's transactionId":  {"transactionId": callersID},
+		"caller's idempotencyKey": {"idempotencyKey": callersID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("x-litellm-cache-key", "9f2c41")
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"model\":\"openai/gpt-4.1-nano\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+					"data: {\"choices\":[],\"usage\":" + nanoUsageWithCost + "}\n\n" +
+					"data: {\"error\":{\"message\":\"upstream failed\",\"type\":\"server_error\",\"code\":\"overloaded\"}}\n\n"))
+			}))
+			defer proxy.Close()
+			mock := testutil.NewMockMeteringServer()
+			defer mock.Close()
+			r := newTestLiteLLM(t, proxy.URL, mock.URL())
+			defer r.Close()
+
+			stream, err := r.Chat().Completions().NewStreaming(core.WithUsageMetadata(context.Background(), metadata), helloRequest())
+			require.NoError(t, err)
+			for stream.Next() {
+			}
+			require.Error(t, stream.Err())
+			require.NoError(t, stream.Close())
+
+			record := onlyRecord(t, r, mock)
+			assert.Equal(t, nanoRecordWith(true, map[string]interface{}{
+				"stopReason":     "ERROR",
+				"errorReason":    "server_error/overloaded",
+				"billingSkipped": true,
+			}), withoutIDsAndTimes(record))
+			assert.NotEqual(t, callersID, record["transactionId"])
+			assert.NotEqual(t, callersID, mock.GetRequests()[0].Headers.Get("Idempotency-Key"))
+		})
+	}
 }

@@ -11,6 +11,11 @@ import (
 
 const DefaultRequestTimeout = 1800 * time.Second
 
+const (
+	defaultRunwayBaseURL = "https://api.dev.runwayml.com"
+	defaultRunwayVersion = "2024-11-06"
+)
+
 type Config struct {
 	RunwayAPIKey   string
 	RunwayBaseURL  string
@@ -75,11 +80,12 @@ func (c *Config) LoadFromEnv() error {
 		c.RunwayAPIKey = os.Getenv("RUNWAY_API_KEY")
 	}
 	if c.RunwayBaseURL == "" {
-		c.RunwayBaseURL = core.GetEnvOrDefault("RUNWAY_BASE_URL", "https://api.dev.runwayml.com")
+		c.RunwayBaseURL = os.Getenv("RUNWAY_BASE_URL")
 	}
 	if c.RunwayVersion == "" {
-		c.RunwayVersion = core.GetEnvOrDefault("RUNWAY_VERSION", "2024-11-06")
+		c.RunwayVersion = os.Getenv("RUNWAY_VERSION")
 	}
+	c.applyDefaultAddressAndVersion()
 	if c.RequestTimeout == 0 {
 		c.RequestTimeout = parseDurationFromEnv("RUNWAY_REQUEST_TIMEOUT", DefaultRequestTimeout)
 	}
@@ -97,6 +103,15 @@ func (c *Config) LoadFromEnv() error {
 	}
 
 	return nil
+}
+
+func (c *Config) applyDefaultAddressAndVersion() {
+	if c.RunwayBaseURL == "" {
+		c.RunwayBaseURL = defaultRunwayBaseURL
+	}
+	if c.RunwayVersion == "" {
+		c.RunwayVersion = defaultRunwayVersion
+	}
 }
 
 func (c *Config) Validate() error {

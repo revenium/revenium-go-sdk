@@ -20,7 +20,9 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/schemas"
 	brtypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+	"github.com/aws/smithy-go/transport/http/protocol/restjson1"
 
 	"github.com/revenium/revenium-go-sdk/core"
 )
@@ -284,7 +286,7 @@ func (ba *BedrockAdapter) CreateMessageStream(ctx context.Context, params anthro
 		Body:        payloadJSON,
 		ContentType: aws.String("application/json"),
 		Accept:      aws.String("application/json"),
-	})
+	}, withOwnEventDecoder)
 
 	if err != nil {
 		core.Debug("Bedrock streaming API error: %v", err)
@@ -352,7 +354,7 @@ func (ba *BedrockAdapter) CreateMessageStreamConverse(ctx context.Context, param
 	}
 
 	core.Debug("Calling Bedrock ConverseStream API")
-	out, err := ba.client.ConverseStream(ctx, request.converseStreamInput(modelID))
+	out, err := ba.client.ConverseStream(ctx, request.converseStreamInput(modelID), withOwnEventDecoder)
 	if err != nil {
 		return nil, fmt.Errorf("bedrock conversestream api error: %w", err)
 	}
@@ -360,6 +362,10 @@ func (ba *BedrockAdapter) CreateMessageStreamConverse(ctx context.Context, param
 	wrapper := newConverseStreamingWrapper(out, modelID)
 	core.Debug("Successfully created streaming message via Bedrock ConverseStream")
 	return wrapper, nil
+}
+
+func withOwnEventDecoder(options *bedrockruntime.Options) {
+	options.Protocol = restjson1.New(schemas.AmazonBedrockFrontendService)
 }
 
 func anthropicContentFromConverse(blocks []brtypes.ContentBlock) ([]anthropic.ContentBlockUnion, error) {

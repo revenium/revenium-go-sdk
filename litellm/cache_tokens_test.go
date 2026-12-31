@@ -164,6 +164,16 @@ func TestStreamingCapturesCacheOnlyUsageChunk(t *testing.T) {
 	assert.Equal(t, float64(768), payload["cacheReadTokenCount"])
 }
 
+func TestStreamingKeepsNativeCacheReadFromCacheOnlyChunk(t *testing.T) {
+	payload := meterStreamEvents(t, "anthropic/claude-sonnet-4-20250514",
+		"data: {\"id\":\"resp-stream-native-cache-only\",\"model\":\"anthropic/claude-sonnet-4-20250514\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"+
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"cache_read_input_tokens\":768}}\n\n"+
+			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1024,\"completion_tokens\":128,\"total_tokens\":1152}}\n\n"+
+			"data: [DONE]\n\n")
+
+	assertCounts(t, meteredCounts{input: 256, cacheRead: 768, output: 128, total: 1152}, payload)
+}
+
 func TestCacheCreationTokenCountPrecedence(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -217,6 +227,56 @@ func TestCacheCreationTokenCountPrecedence(t *testing.T) {
 
 	var nilUsage *TokenUsage
 	assert.Equal(t, int64(0), nilUsage.CacheCreationTokenCount())
+}
+
+func TestCacheReadTokenCountPrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		usage    string
+		expected int64
+	}{
+		{
+			name:     "native cache_read_input_tokens",
+			usage:    `{"cache_read_input_tokens":1920}`,
+			expected: 1920,
+		},
+		{
+			name:     "nested cached_tokens",
+			usage:    `{"prompt_tokens_details":{"cached_tokens":768}}`,
+			expected: 768,
+		},
+		{
+			name:     "equal native and nested are not summed",
+			usage:    `{"cache_read_input_tokens":1920,"prompt_tokens_details":{"cached_tokens":1920}}`,
+			expected: 1920,
+		},
+		{
+			name:     "nested takes precedence over native when they differ",
+			usage:    `{"cache_read_input_tokens":1920,"prompt_tokens_details":{"cached_tokens":768}}`,
+			expected: 768,
+		},
+		{
+			name:     "native wins over zero nested",
+			usage:    `{"cache_read_input_tokens":1920,"prompt_tokens_details":{"cached_tokens":0}}`,
+			expected: 1920,
+		},
+		{
+			name:     "all names absent",
+			usage:    `{}`,
+			expected: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var usage TokenUsage
+			require.NoError(t, json.Unmarshal([]byte(tt.usage), &usage))
+			assert.Equal(t, tt.expected, usage.CacheReadTokenCount())
+		})
+	}
+
+	var nilUsage *TokenUsage
+	assert.Equal(t, int64(0), nilUsage.CacheReadTokenCount())
 }
 
 type errorReader struct{}

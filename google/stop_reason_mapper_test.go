@@ -83,6 +83,18 @@ func TestMapGoogleFinishReason(t *testing.T) {
 			defaultReason:  core.StopReasonEnd,
 			expectedReason: core.StopReasonError,
 		},
+		{
+			name:           "ESCALATION maps to ERROR",
+			finishReason:   "ESCALATION",
+			defaultReason:  core.StopReasonEnd,
+			expectedReason: core.StopReasonError,
+		},
+		{
+			name:           "PUP_LIMITED_DISABLED maps to ERROR",
+			finishReason:   "PUP_LIMITED_DISABLED",
+			defaultReason:  core.StopReasonEnd,
+			expectedReason: core.StopReasonError,
+		},
 		// Function call errors
 		{
 			name:           "MALFORMED_FUNCTION_CALL maps to ERROR",
@@ -93,6 +105,18 @@ func TestMapGoogleFinishReason(t *testing.T) {
 		{
 			name:           "UNEXPECTED_TOOL_CALL maps to ERROR",
 			finishReason:   "UNEXPECTED_TOOL_CALL",
+			defaultReason:  core.StopReasonEnd,
+			expectedReason: core.StopReasonError,
+		},
+		{
+			name:           "MALFORMED_RESPONSE maps to ERROR",
+			finishReason:   "MALFORMED_RESPONSE",
+			defaultReason:  core.StopReasonEnd,
+			expectedReason: core.StopReasonError,
+		},
+		{
+			name:           "MISSING_THOUGHT_SIGNATURE maps to ERROR",
+			finishReason:   "MISSING_THOUGHT_SIGNATURE",
 			defaultReason:  core.StopReasonEnd,
 			expectedReason: core.StopReasonError,
 		},

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/revenium/revenium-go-sdk/core"
 )
 
 // maxRulesAnswerBytes bounds the decoded rules answer. The answer carries
@@ -16,6 +18,8 @@ import (
 const maxRulesAnswerBytes = 64 << 20
 
 var errUnreadableRules = errors.New("rules answer could not be read")
+
+var errNoRuleList = core.NewValidationError("decode rules: the answer holds no list of rules", nil)
 
 func readRuleSet(resp *http.Response, limit int64) (ruleSet, error) {
 	body, err := decodedBody(resp)

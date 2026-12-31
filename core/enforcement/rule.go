@@ -95,9 +95,26 @@ func (f Filter) hasValue() bool {
 // GroupEntry is one person's (or one department's) balance under a
 // grouped rule, as published in the rule's `groupBreakdown`.
 type GroupEntry struct {
-	GroupValue   string  `json:"groupValue"`
-	CurrentValue float64 `json:"currentValue"`
-	Breached     bool    `json:"breached"`
+	GroupValue   string   `json:"groupValue"`
+	CurrentValue float64  `json:"currentValue"`
+	Breached     bool     `json:"breached"`
+	Limit        *float64 `json:"limit,omitempty"`
+}
+
+func (e *GroupEntry) UnmarshalJSON(data []byte) error {
+	type groupEntryAlias GroupEntry
+	var raw struct {
+		groupEntryAlias
+		CurrentValue wireAmount      `json:"currentValue"`
+		Limit        json.RawMessage `json:"limit"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*e = GroupEntry(raw.groupEntryAlias)
+	e.CurrentValue = float64(raw.CurrentValue)
+	e.Limit = optionalAmount(raw.Limit)
+	return nil
 }
 
 // Rule mirrors the compiled enforcement rule returned by
@@ -127,6 +144,11 @@ type Rule struct {
 	// department. Only the server knows who belongs to it, so such a rule
 	// blocks a caller only through the payload's department block map.
 	DepartmentID *int64 `json:"departmentId,omitempty"`
+
+	OwnNumbersOnly bool `json:"ownNumbersOnly,omitempty"`
+
+	thresholdUnknown bool
+	incomplete       bool
 }
 
 // UnmarshalJSON accepts the department field under the `orgUnitId`
@@ -135,16 +157,43 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	type ruleAlias Rule
 	var raw struct {
 		ruleAlias
-		OrgUnitID *int64 `json:"orgUnitId"`
+		RuleID       *int64     `json:"ruleId"`
+		Threshold    wireAmount `json:"threshold"`
+		CurrentValue wireAmount `json:"currentValue"`
+		Breached     *bool      `json:"breached"`
+		OrgUnitID    *int64     `json:"orgUnitId"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	*r = Rule(raw.ruleAlias)
+	r.Threshold = float64(raw.Threshold)
+	r.CurrentValue = float64(raw.CurrentValue)
+	r.setIDAndFlag(raw.RuleID, raw.Breached)
 	if r.DepartmentID == nil {
 		r.DepartmentID = raw.OrgUnitID
 	}
 	return nil
+}
+
+func (r *Rule) setIDAndFlag(ruleID *int64, breached *bool) {
+	r.incomplete = ruleID == nil || breached == nil
+	if ruleID != nil {
+		r.RuleID = *ruleID
+	}
+	if breached != nil {
+		r.Breached = *breached
+	}
+}
+
+func (r *Rule) limitFor(own *float64) (float64, bool) {
+	switch {
+	case own != nil:
+		return *own, true
+	case r.OwnNumbersOnly || r.thresholdUnknown:
+		return 0, false
+	}
+	return r.Threshold, true
 }
 
 func (r *Rule) groupedBy(dimensions ...Dimension) bool {
@@ -162,6 +211,31 @@ func (r *Rule) groupedBy(dimensions ...Dimension) bool {
 // department is over budget", never "this caller is".
 func (r *Rule) isDepartmentRule() bool {
 	return r.DepartmentID != nil || r.groupedBy(DimensionDepartment, DimensionOrgUnit)
+}
+
+func (r *Rule) hasUnrecognizedAction() bool {
+	if r.isObservationOnly() {
+		return false
+	}
+	switch r.normalizedAction() {
+	case ActionBlock:
+		return false
+	case "":
+		return !r.isDepartmentRule()
+	}
+	return true
+}
+
+func (r *Rule) hasUnrecognizedFilter() bool {
+	if r.isDepartmentRule() {
+		return false
+	}
+	for _, f := range r.Filters {
+		if !f.evaluable(EvalContext{}) {
+			return true
+		}
+	}
+	return false
 }
 
 // TOOL_COST is priced in dollars like TOTAL_COST (isMoneyMetric), but no

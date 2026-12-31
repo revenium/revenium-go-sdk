@@ -2,6 +2,9 @@ package enforcement
 
 import (
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -126,10 +129,117 @@ func TestErrCostLimitExceeded_MessageUsesRuleUnit(t *testing.T) {
 			err:  ErrCostLimitExceeded{RuleID: "9", MetricType: "DURATION_SECONDS", CurrentValue: 3600, Threshold: 1800, PeriodType: "WEEKLY"},
 			want: "usage limit exceeded: 3600 of 1800 duration seconds WEEKLY reached (rule 9)",
 		},
+		{
+			name: "cost rule with an unknown limit",
+			err:  ErrCostLimitExceeded{RuleID: "42", MetricType: "TOTAL_COST", CurrentValue: 150, ThresholdUnknown: true, PeriodType: "MONTHLY"},
+			want: "cost limit exceeded: $150.00 MONTHLY reached (rule 42)",
+		},
+		{
+			name: "token rule with an unknown limit",
+			err:  ErrCostLimitExceeded{RuleID: "83302", MetricType: "TOKEN_COUNT", CurrentValue: 90, ThresholdUnknown: true, PeriodType: "DAILY"},
+			want: "usage limit exceeded: 90 tokens DAILY reached (rule 83302)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.err.Error())
+		})
+	}
+}
+
+func TestEvaluate_BlockReportsTheLimitThatAppliesToTheCaller(t *testing.T) {
+	payload := func(rule, aliceRow string) string {
+		return `{"rules": [{"ruleId": 7, "name": "per-dev", "metricType": "TOTAL_COST", "currentValue": 61,
+			"periodType": "MONTHLY", "shadowMode": false, "action": "BLOCK", "groupBy": "SUBSCRIBER", ` + rule + `,
+			"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 61, "breached": true` + aliceRow + `}]}]}`
+	}
+	cases := []struct {
+		name          string
+		rule          string
+		aliceRow      string
+		wantThreshold float64
+		wantUnknown   bool
+		wantMessage   string
+	}{
+		{
+			name:          "the caller's own limit on their row, not the rule's threshold",
+			rule:          `"threshold": 100, "breached": true`,
+			aliceRow:      `, "limit": 25`,
+			wantThreshold: 25,
+			wantMessage:   "cost limit exceeded: $61.00 of $25.00 MONTHLY reached (rule 7)",
+		},
+		{
+			name:          "a row without a limit keeps the rule's threshold",
+			rule:          `"threshold": 100, "breached": true`,
+			wantThreshold: 100,
+			wantMessage:   "cost limit exceeded: $61.00 of $100.00 MONTHLY reached (rule 7)",
+		},
+		{
+			name:        "an own-numbers budget whose limit is not published reports it unknown, not $0",
+			rule:        `"threshold": 0, "breached": false, "ownNumbersOnly": true`,
+			wantUnknown: true,
+			wantMessage: "cost limit exceeded: $61.00 MONTHLY reached (rule 7)",
+		},
+		{
+			name:          "an own-numbers budget takes the limit published on the caller's row",
+			rule:          `"threshold": 0, "breached": false, "ownNumbersOnly": true`,
+			aliceRow:      `, "limit": 25`,
+			wantThreshold: 25,
+			wantMessage:   "cost limit exceeded: $61.00 of $25.00 MONTHLY reached (rule 7)",
+		},
+		{
+			name:          "a published zero limit is a real limit",
+			rule:          `"threshold": 100, "breached": true`,
+			aliceRow:      `, "limit": 0`,
+			wantThreshold: 0,
+			wantMessage:   "cost limit exceeded: $61.00 of $0.00 MONTHLY reached (rule 7)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := decodeRuleSet([]byte(payload(tc.rule, tc.aliceRow)))
+			require.NoError(t, err)
+			blockErr := evaluate(set, alice)
+			var ece *ErrCostLimitExceeded
+			require.True(t, errors.As(blockErr, &ece), "expected ErrCostLimitExceeded, got %T", blockErr)
+			assert.Equal(t, tc.wantThreshold, ece.Threshold)
+			assert.Equal(t, tc.wantUnknown, ece.ThresholdUnknown)
+			assert.Equal(t, tc.wantMessage, ece.Error())
+		})
+	}
+}
+
+func TestEvaluate_OwnNumbersBudgetWithoutBreakdownReportsAnUnknownLimit(t *testing.T) {
+	set, err := decodeRuleSet([]byte(`{"rules": [{"ruleId": 8, "metricType": "TOKEN_COUNT", "threshold": 0,
+		"currentValue": 90, "periodType": "DAILY", "breached": true, "shadowMode": false, "action": "BLOCK",
+		"groupBy": "SUBSCRIBER", "ownNumbersOnly": true}]}`))
+	require.NoError(t, err)
+	var ece *ErrCostLimitExceeded
+	require.True(t, errors.As(evaluate(set, alice), &ece))
+	assert.True(t, ece.ThresholdUnknown)
+	assert.Equal(t, "usage limit exceeded: 90 tokens DAILY reached (rule 8)", ece.Error())
+}
+
+func TestEvaluate_ObservationLogStatesTheLimitThatAppliesToTheCaller(t *testing.T) {
+	cases := []struct {
+		name     string
+		rule     string
+		aliceRow string
+		want     string
+	}{
+		{name: "the caller's own limit", rule: `"threshold": 100`, aliceRow: `, "limit": 25`, want: "threshold=25.0000 "},
+		{name: "the rule's limit", rule: `"threshold": 100`, want: "threshold=100.0000 "},
+		{name: "an unpublished own-numbers limit", rule: `"threshold": 0, "ownNumbersOnly": true`, want: "threshold=unknown "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := recordLogs(t)
+			set, err := decodeRuleSet([]byte(`{"rules": [{"ruleId": 7, "metricType": "TOTAL_COST", "currentValue": 61,
+				"shadowMode": true, "action": "BLOCK", "breached": true, "groupBy": "SUBSCRIBER", ` + tc.rule + `,
+				"groupBreakdown": [{"groupValue": "alice@example.com", "currentValue": 61, "breached": true` + tc.aliceRow + `}]}]}`))
+			require.NoError(t, err)
+			require.NoError(t, evaluate(set, alice))
+			assert.Contains(t, logs.warnings(), tc.want)
 		})
 	}
 }
@@ -287,6 +397,92 @@ func TestEvaluate_FirstMatchingBlockWins(t *testing.T) {
 	assert.Equal(t, "1", ece.RuleID, "first matching rule should win")
 }
 
+const observationOnlyBreachLog = "cost limit rule breached (observation only)"
+
+func watchedRule(attributes string, breached bool) string {
+	return fmt.Sprintf(`{"ruleId": 123456, "name": "watch", "threshold": 10, "currentValue": 25, "breached": %t, %s}`, breached, attributes)
+}
+
+func TestEvaluate_ObservationOnlyBreachIsLoggedOncePerRulePerPayload(t *testing.T) {
+	inEnvelope := func(rule string) string { return `{"rules": [` + rule + `]}` }
+	inArray := func(rule string) string { return `[` + rule + `]` }
+	cases := []struct {
+		name       string
+		attributes string
+		wrap       func(string) string
+		marker     string
+	}{
+		{"shadow mode BLOCK rule in an envelope", `"shadowMode": true, "action": "BLOCK"`, inEnvelope, observationOnlyBreachLog},
+		{"WARN_ONLY rule in an envelope", `"shadowMode": false, "action": "WARN_ONLY"`, inEnvelope, observationOnlyBreachLog},
+		{"THROTTLE rule in a bare array", `"shadowMode": false, "action": "THROTTLE"`, inArray, observationOnlyBreachLog},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := recordLogs(t)
+			decode := func(breached bool) ruleSet {
+				set, err := decodeRuleSet([]byte(tc.wrap(watchedRule(tc.attributes, breached))))
+				require.NoError(t, err)
+				return set
+			}
+			lines := func() int { return strings.Count(logs.warnings(), tc.marker) }
+
+			breached := decode(true)
+			for i := 0; i < 10000; i++ {
+				require.NoError(t, evaluate(breached, alice))
+			}
+			assert.Equal(t, 1, lines(), "repeated calls on one payload log the breach once")
+			assert.Contains(t, logs.warnings(), "rule=123456 ")
+			assert.Contains(t, logs.warnings(), "threshold=10.0000 currentValue=25.0000")
+
+			require.NoError(t, evaluate(decode(true), alice))
+			assert.Equal(t, 2, lines(), "a refreshed payload still over its limit logs again")
+
+			require.NoError(t, evaluate(decode(false), alice))
+			assert.Equal(t, 2, lines(), "a payload under its limit logs nothing")
+
+			require.NoError(t, evaluate(decode(true), alice))
+			assert.Equal(t, 3, lines(), "a payload over its limit again logs again")
+		})
+	}
+	t.Run("concurrent calls on one payload", func(t *testing.T) {
+		logs := recordLogs(t)
+		set, err := decodeRuleSet([]byte(inEnvelope(watchedRule(`"shadowMode": true, "action": "BLOCK"`, true))))
+		require.NoError(t, err)
+		var callers sync.WaitGroup
+		for g := 0; g < 50; g++ {
+			callers.Add(1)
+			go func() {
+				defer callers.Done()
+				for i := 0; i < 200; i++ {
+					assert.NoError(t, evaluate(set, alice))
+				}
+			}()
+		}
+		callers.Wait()
+		assert.Equal(t, 1, strings.Count(logs.warnings(), observationOnlyBreachLog))
+	})
+	t.Run("a rule set built without a warning record logs every breach", func(t *testing.T) {
+		logs := recordLogs(t)
+		set := ruleSet{rules: []Rule{{RuleID: 123456, Threshold: 10, CurrentValue: 25, Breached: true, ShadowMode: true, Action: ActionBlock}}}
+		require.NotPanics(t, func() {
+			require.NoError(t, evaluate(set, alice))
+			require.NoError(t, evaluate(set, alice))
+		})
+		assert.Equal(t, 2, strings.Count(logs.warnings(), observationOnlyBreachLog))
+	})
+}
+
+func BenchmarkEvaluate_BreachedObservationOnlyRule(b *testing.B) {
+	recordLogs(b)
+	set, err := decodeRuleSet([]byte(`{"rules": [` + watchedRule(`"shadowMode": true, "action": "BLOCK"`, true) + `]}`))
+	require.NoError(b, err)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = evaluate(set, alice)
+	}
+}
+
 func rulesOf(rules ...Rule) ruleSet {
-	return ruleSet{rules: rules}
+	return ruleSet{rules: rules, warned: &sync.Map{}}
 }

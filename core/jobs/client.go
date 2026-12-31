@@ -432,6 +432,42 @@ func (c *JobClient) GetJobOutcomeHistory(jobID string) ([]JobOutcomeAmendmentEnt
 	return result, nil
 }
 
+func (c *JobClient) GetJobOutcomeTimeline(jobID string) ([]JobOutcomeTimelineEntry, error) {
+	if jobID == "" {
+		return nil, core.NewValidationError("job ID must not be empty", nil)
+	}
+
+	path := outcomePath(jobID) + "/timeline"
+	var result []JobOutcomeTimelineEntry
+	err := c.doReadSafeToRepeat(func() error {
+		var raw json.RawMessage
+		if err := c.doRequest(http.MethodGet, path, nil, &raw); err != nil {
+			return err
+		}
+		timeline, err := decodeOutcomeTimeline(jobID, raw)
+		if err != nil {
+			return err
+		}
+		result = timeline
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func decodeOutcomeTimeline(jobID string, raw json.RawMessage) ([]JobOutcomeTimelineEntry, error) {
+	if isAbsentJSON(raw) {
+		return nil, core.NewMeteringError(fmt.Sprintf("job %s outcome timeline: the API answered with no timeline", jobID), nil)
+	}
+	var timeline []JobOutcomeTimelineEntry
+	if err := json.Unmarshal(raw, &timeline); err != nil {
+		return nil, core.NewMeteringError(fmt.Sprintf("job %s outcome timeline: failed to parse timeline", jobID), err)
+	}
+	return timeline, nil
+}
+
 func outcomePath(jobID string) string {
 	return fmt.Sprintf("%s/%s/outcome", jobsBasePath, url.PathEscape(jobID))
 }

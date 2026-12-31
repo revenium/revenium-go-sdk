@@ -12,7 +12,7 @@ import (
 
 func TestReadmeNamesGoogleCallsThatAreNotRecorded(t *testing.T) {
 	section := unrecordedCallsSection(t, "Google")
-	for _, surface := range []string{"`GetGenaiClient()`", "`Batches`", "`Caches`", "`Live`", "`Tunings`", "`Models.RecontextImage`", "`Models.SegmentImage`", "`GetGenaiClient().Chats`", "`Models().GenerateVideo()`", "`Models().GenerateVideoFromSource()`"} {
+	for _, surface := range []string{"`GetGenaiClient()`", "`Batches`", "`Caches`", "`Live`", "`Tunings`", "`Interactions`", "`Models.RecontextImage`", "`Models.SegmentImage`", "`GetGenaiClient().Chats`", "`Models().GenerateVideo()`", "`Models().GenerateVideoFromSource()`"} {
 		assert.Contains(t, section, surface)
 	}
 }

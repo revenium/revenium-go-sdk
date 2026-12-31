@@ -5,17 +5,14 @@ set -euo pipefail
 # so a provider module tagged while still requiring an older core builds against
 # that older core and misses whatever the release added to it.
 
-root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="${1:-$(cd "$script_dir/../.." && pwd)}"
 core_module="github.com/revenium/revenium-go-sdk/core"
 failures=0
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
   failures=$((failures + 1))
-}
-
-release_version() {
-  sed -n 's/^## \[\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\].*/\1/p' "$root/CHANGELOG.md" | head -n 1
 }
 
 core_requirement() {
@@ -26,18 +23,18 @@ core_requirement() {
   ' "$1"
 }
 
-version="${CORE_RELEASE_VERSION:-$(release_version)}"
+version="${CORE_RELEASE_VERSION:-$("$script_dir/changelog-version.sh" "$root")}"
 version="${version#v}"
 [ -n "$version" ] || {
   printf 'FAIL: no release heading such as "## [1.2.3]" found in %s/CHANGELOG.md\n' "$root" >&2
   exit 1
 }
 
+modules="$("$script_dir/release-modules.sh" "$root")"
 checked=0
-for gomod in "$root"/*/go.mod; do
-  module="$(basename "$(dirname "$gomod")")"
-  case "$module" in core | examples) continue ;; esac
-  required="$(core_requirement "$gomod")"
+for module in $modules; do
+  [ "$module" != core ] || continue
+  required="$(core_requirement "$root/$module/go.mod")"
   [ -n "$required" ] || continue
   checked=$((checked + 1))
   [ "$required" = "v$version" ] ||

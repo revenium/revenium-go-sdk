@@ -206,6 +206,14 @@ func (b *PayloadBuilder) WithCacheCreationByTTL(fiveMinute, oneHour *int64) *Pay
 	return b
 }
 
+// TwelveHourShareOfCacheWrite returns share when it can be a part of the written tokens, and nil otherwise.
+func TwelveHourShareOfCacheWrite(share *int64, written int64) *int64 {
+	if share == nil || written <= 0 || *share < 0 || *share > written {
+		return nil
+	}
+	return share
+}
+
 func (b *PayloadBuilder) WithCacheCreation12h(twelveHour *int64) *PayloadBuilder {
 	b.payload.CacheCreation12hTokenCount = twelveHour
 	return b

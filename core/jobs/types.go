@@ -202,6 +202,32 @@ type JobOutcomeAmendmentEntry struct {
 	Reason            *string         `json:"reason,omitempty"`
 }
 
+type JobOutcomeTimelineEntry struct {
+	Timestamp  time.Time        `json:"timestamp"`
+	Key        string           `json:"key"`
+	Value      float64          `json:"value"`
+	Provenance MetricProvenance `json:"provenance"`
+	RecordedBy string           `json:"recordedBy"`
+	Reason     *string          `json:"reason,omitempty"`
+	Source     string           `json:"source"`
+	Derived    bool             `json:"derived"`
+	Superseded bool             `json:"superseded"`
+	Formula    *JobFormula      `json:"formula,omitempty"`
+}
+
+type JobFormula struct {
+	Expression      string            `json:"expression"`
+	Inputs          []JobFormulaInput `json:"inputs"`
+	BaselineVersion *int              `json:"baselineVersion,omitempty"`
+}
+
+type JobFormulaInput struct {
+	Name       string  `json:"name"`
+	Value      float64 `json:"value"`
+	Unit       *string `json:"unit,omitempty"`
+	Provenance string  `json:"provenance"`
+}
+
 // JobOutcome is a job's final result. OutcomeReason says why a job failed or
 // was cancelled; keep it out of Metadata. Metrics records per-job metric
 // values with the outcome; values that arrive later go through

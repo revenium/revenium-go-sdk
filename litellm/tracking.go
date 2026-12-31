@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/revenium/revenium-go-sdk/core/metering"
 )
 
 var headerMetadataFields = map[string]string{
@@ -140,6 +142,26 @@ func reportedCost(usageCost *float64, headers http.Header) *float64 {
 		return nil
 	}
 	return &cost
+}
+
+const proxyCacheKeyHeader = "X-Litellm-Cache-Key"
+
+type recordIDs struct{ transaction, idempotency string }
+
+func idsOf(payload *metering.MeteringPayload) recordIDs {
+	return recordIDs{payload.TransactionID, payload.IdempotencyKey}
+}
+
+func skipBillingOfCachedAnswer(payload *metering.MeteringPayload, ownIDs recordIDs, headers http.Header) {
+	callerBillsIt := payload.BillingSkipped != nil && !*payload.BillingSkipped
+	if filledHeader(headers, proxyCacheKeyHeader) == "" || callerBillsIt || idsOf(payload) != ownIDs {
+		return
+	}
+	skipped := true
+	payload.BillingSkipped = &skipped
+	payload.InputTokenCost, payload.OutputTokenCost = nil, nil
+	payload.CacheCreationTokenCost, payload.CacheReadTokenCost = nil, nil
+	payload.TotalCost = nil
 }
 
 func filledHeader(headers http.Header, name string) string {

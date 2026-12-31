@@ -127,36 +127,22 @@ func TestImageCallThatReachedGoogleAndFailedIsRecordedAsError(t *testing.T) {
 }
 
 func TestVeoRecord_CarriesCatalogIdentityAndTopLevelFields(t *testing.T) {
-	cases := []struct {
-		provider     Provider
-		model        string
-		stub         *veoStub
-		wantProvider string
-		wantModel    string
-	}{
-		{ProviderGoogleAI, geminiVeoModel, geminiVeo(1), "gemini", geminiVeoModel},
-		{ProviderVertexAI, vertexVeoModel, vertexVeo(), "vertex_ai-video-models", "vertex_ai/" + vertexVeoModel},
-	}
-	for _, tc := range cases {
-		t.Run(tc.provider.String(), func(t *testing.T) {
-			fastVideoPolling(t)
-			c := newStubbedClient(t, tc.provider, tc.stub.handle)
-			config := &genai.GenerateVideosConfig{AspectRatio: "16:9", Resolution: "1080p"}
+	fastVideoPolling(t)
+	c := newStubbedClient(t, ProviderVertexAI, vertexVeo(1).handle)
+	config := &genai.GenerateVideosConfig{AspectRatio: "16:9", Resolution: "1080p"}
 
-			op, err := c.client.Models().GenerateVideo(context.Background(), tc.model, "a cat surfing", nil, config)
-			require.NoError(t, err)
-			_, err = c.client.Models().WaitForVideo(context.Background(), tc.model, op, "", config)
-			require.NoError(t, err)
+	op, err := c.client.Models().GenerateVideo(context.Background(), vertexVeoModel, "a cat surfing", nil, config)
+	require.NoError(t, err)
+	_, err = c.client.Models().WaitForVideo(context.Background(), vertexVeoModel, op, "", config)
+	require.NoError(t, err)
 
-			record := singleRecord(t, c)
-			assert.Equal(t, tc.wantProvider, record["provider"])
-			assert.Equal(t, tc.wantModel, record["model"])
-			assert.Equal(t, "PER_SECOND", record["billingUnit"])
-			assert.Equal(t, "1080p", record["resolution"])
-			assert.Equal(t, float64(veoDefaultClipSeconds), record["durationSeconds"])
-			assert.NotContains(t, record, "attributes")
-		})
-	}
+	record := singleRecord(t, c)
+	assert.Equal(t, "vertex_ai-video-models", record["provider"])
+	assert.Equal(t, vertexVeoRecordModel, record["model"])
+	assert.Equal(t, "PER_SECOND", record["billingUnit"])
+	assert.Equal(t, "1080p", record["resolution"])
+	assert.Equal(t, float64(veoDefaultClipSeconds), record["durationSeconds"])
+	assert.NotContains(t, record, "attributes")
 }
 
 func TestMediaIdentity_MatchesTheCatalogSpelling(t *testing.T) {

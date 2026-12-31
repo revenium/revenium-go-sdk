@@ -23,6 +23,7 @@ const (
 	maxJitter           = 5 * time.Second
 	fetchTimeout        = 10 * time.Second
 	maxPollInterval     = ruleStaleAfter - maxJitter - fetchTimeout
+	firstFetchWait      = 750 * time.Millisecond
 )
 
 var (
@@ -39,6 +40,11 @@ type poller struct {
 	client   *http.Client
 	cache    *cache
 
+	uncheckedLimits uncheckedLimitLog
+
+	firstFetched       chan struct{}
+	firstFetchDeadline time.Time
+
 	mu      sync.Mutex
 	stopped bool
 	cancel  context.CancelFunc
@@ -54,13 +60,28 @@ func newPoller(key engineKey) *poller {
 		client:   core.NewReveniumHTTPClient(fetchTimeout),
 		cache:    newCache(),
 		cancel:   func() {},
+
+		firstFetched:       make(chan struct{}),
+		firstFetchDeadline: time.Now().Add(firstFetchWait),
 	}
 }
 
 func (p *poller) boot() {
+	ctx, running := p.beginIfConfigured()
+	if !running {
+		close(p.firstFetched)
+		return
+	}
+
+	go p.run(ctx)
+
+	core.Info("enforcement: engine started, polling %s%s%s every %s plus up to %s jitter", p.baseURL, core.EnforcementRulesPathPrefix, p.teamID, p.interval, maxJitter)
+}
+
+func (p *poller) beginIfConfigured() (context.Context, bool) {
 	if p.teamID == "" {
 		core.Warn("enforcement: REVENIUM_TEAM_ID not set; enforcement rules will not be fetched. Set REVENIUM_TEAM_ID (the hashed team id) to enable client-side enforcement.")
-		return
+		return nil, false
 	}
 
 	// Reject non-http(s) baseURLs so a misconfigured env var can't cause
@@ -68,21 +89,44 @@ func (p *poller) boot() {
 	// (e.g. file://, ftp://, or a schemeless host).
 	if !isValidBaseURL(p.baseURL) {
 		core.Warn("enforcement: refusing to start — baseURL %q must be an absolute http(s) URL", p.baseURL)
-		return
+		return nil, false
 	}
 
-	ctx, running := p.begin()
-	if !running {
-		return
+	return p.begin()
+}
+
+func (p *poller) run(ctx context.Context) {
+	defer p.wg.Done()
+
+	p.fetchFirstRules(ctx)
+	p.poll(ctx)
+}
+
+func (p *poller) fetchFirstRules(ctx context.Context) {
+	defer close(p.firstFetched)
+	p.refresh(ctx, "initial rule fetch failed, will retry in background")
+}
+
+func (p *poller) refresh(ctx context.Context, failure string) {
+	defer func() {
+		if r := recover(); r != nil {
+			core.Error("enforcement: panic in rule poller: %v", r)
+		}
+	}()
+
+	if err := p.fetchRules(ctx); err != nil && ctx.Err() == nil {
+		reportFetchFailure(failure, err)
 	}
+}
 
-	if err := p.fetchRules(ctx); err != nil {
-		reportFetchFailure("initial rule fetch failed, will retry in background", err)
+func (p *poller) awaitFirstFetch() {
+	timer := time.NewTimer(time.Until(p.firstFetchDeadline))
+	defer timer.Stop()
+
+	select {
+	case <-p.firstFetched:
+	case <-timer.C:
 	}
-
-	go p.poll(ctx)
-
-	core.Info("enforcement: engine started, polling %s%s%s every %s plus up to %s jitter", p.baseURL, core.EnforcementRulesPathPrefix, p.teamID, p.interval, maxJitter)
 }
 
 // begin claims the poller's lifetime for the initial fetch and the poll
@@ -116,8 +160,6 @@ func (p *poller) stop() {
 
 // poll runs the background loop that refreshes rules periodically.
 func (p *poller) poll(ctx context.Context) {
-	defer p.wg.Done()
-
 	for {
 		jitter := time.Duration(rand.Int63n(int64(maxJitter))) //nolint:gosec
 		timer := time.NewTimer(p.interval + jitter)
@@ -127,9 +169,7 @@ func (p *poller) poll(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-			if err := p.fetchRules(ctx); err != nil {
-				reportFetchFailure("rule fetch failed", err)
-			}
+			p.refresh(ctx, "rule fetch failed")
 		}
 	}
 }
@@ -175,6 +215,7 @@ func (p *poller) fetchRules(ctx context.Context) error {
 	// rule set so Check() returns Allowed and callers don't retry.
 	if resp.StatusCode == http.StatusNoContent {
 		p.cache.update(ruleSet{})
+		p.uncheckedLimits.report(nil)
 		core.Debug("enforcement: server returned 204, no rules configured")
 		return nil
 	}
@@ -190,6 +231,7 @@ func (p *poller) fetchRules(ctx context.Context) error {
 	}
 
 	p.cache.update(set)
+	p.uncheckedLimits.report(set.uncheckedLimits())
 	core.Debug("enforcement: refreshed %d rules", len(set.rules))
 	return nil
 }

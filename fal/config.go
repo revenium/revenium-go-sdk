@@ -9,7 +9,10 @@ import (
 	"github.com/revenium/revenium-go-sdk/core"
 )
 
-const defaultRequestTimeout = 1800 * time.Second
+const (
+	defaultRequestTimeout = 1800 * time.Second
+	defaultFalBaseURL     = "https://fal.run"
+)
 
 type Config struct {
 	FalAPIKey      string
@@ -90,11 +93,12 @@ func (c *Config) loadFromEnv() error {
 		c.FalAPIKey = os.Getenv("FAL_KEY")
 	}
 	if c.FalBaseURL == "" {
-		c.FalBaseURL = core.GetEnvOrDefault("FAL_BASE_URL", "https://fal.run")
+		c.FalBaseURL = os.Getenv("FAL_BASE_URL")
 	}
 	if c.QueueBaseURL == "" {
-		c.QueueBaseURL = core.GetEnvOrDefault("FAL_QUEUE_BASE_URL", defaultQueueBaseURL)
+		c.QueueBaseURL = os.Getenv("FAL_QUEUE_BASE_URL")
 	}
+	c.applyDefaultAddresses()
 	if c.RequestTimeout == 0 {
 		c.RequestTimeout = parseDurationFromEnv("FAL_REQUEST_TIMEOUT", defaultRequestTimeout)
 	}
@@ -108,6 +112,15 @@ func (c *Config) loadFromEnv() error {
 	core.InitializeLogger()
 
 	return nil
+}
+
+func (c *Config) applyDefaultAddresses() {
+	if c.FalBaseURL == "" {
+		c.FalBaseURL = defaultFalBaseURL
+	}
+	if c.QueueBaseURL == "" {
+		c.QueueBaseURL = defaultQueueBaseURL
+	}
 }
 
 func (c *Config) Validate() error {

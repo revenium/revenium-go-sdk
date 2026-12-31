@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -202,12 +203,24 @@ func TestEngine_ShadowRuleDoesNotBlock(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	logs := recordLogs(t)
 	resetEngines()
 	e := Start(srv.URL, "key", testTeamID)
 	defer Stop()
+	checkRepeatedly := func() {
+		for i := 0; i < 100; i++ {
+			require.NoError(t, e.Check(EvalContext{SubscriberID: "sub1"}),
+				"shadowMode=true must never block even when breached and action=BLOCK")
+		}
+	}
+	breachLines := func() int { return strings.Count(logs.warnings(), observationOnlyBreachLog) }
 
-	require.NoError(t, e.Check(EvalContext{SubscriberID: "sub1"}),
-		"shadowMode=true must never block even when breached and action=BLOCK")
+	checkRepeatedly()
+	assert.Equal(t, 1, breachLines(), "repeated calls between refreshes log the breach once")
+
+	require.NoError(t, e.poller().fetchRules(context.Background()))
+	checkRepeatedly()
+	assert.Equal(t, 2, breachLines(), "a refresh logs the breach once more")
 }
 
 func TestEngine_EachTeamGetsItsOwnEngineAndRules(t *testing.T) {
@@ -332,11 +345,110 @@ func TestStart_SlowTeamDoesNotDelayAnotherTeam(t *testing.T) {
 
 	select {
 	case <-slowStarted:
-		t.Fatal("team A's Start returned before its initial fetch finished")
-	default:
+	case <-time.After(firstFetchWait + waitSlack):
+		t.Fatal("team A's Start kept waiting on its unanswered rule fetch")
 	}
-	releaseSlowFetch <- struct{}{}
-	<-slowStarted
+}
+
+func newUnansweredRulesServer(release <-chan struct{}, rules []Rule) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		writeEnvelope(w, rules)
+	}))
+}
+
+const waitSlack = firstFetchWait / 3
+
+func subscriberBlockRules() []Rule {
+	return []Rule{{
+		RuleID: 1, Name: "monthly", Filters: []Filter{isFilter(DimensionSubscriber, "sub1")}, PeriodType: "MONTHLY",
+		Threshold: 100, CurrentValue: 200, Action: ActionBlock, Breached: true,
+	}}
+}
+
+func TestStart_ReturnsWithinTheWaitWhenTheRulesServerNeverAnswers(t *testing.T) {
+	release := make(chan struct{})
+	srv := newUnansweredRulesServer(release, subscriberBlockRules())
+	defer srv.Close()
+
+	resetEngines()
+	defer Stop()
+
+	began := time.Now()
+	e := Start(srv.URL, "key", testTeamID)
+	assert.Less(t, time.Since(began), firstFetchWait+waitSlack, "Start waited on a rules server that never answers")
+	require.NoError(t, e.Check(EvalContext{SubscriberID: "sub1"}), "calls before the first fetch finishes fail open")
+
+	began = time.Now()
+	Start(srv.URL, "key", testTeamID)
+	assert.Less(t, time.Since(began), waitSlack, "a second Start for the same credentials waited again")
+
+	close(release)
+	var ece *ErrCostLimitExceeded
+	assert.Eventually(t, func() bool { return errors.As(e.Check(EvalContext{SubscriberID: "sub1"}), &ece) },
+		2*time.Second, 5*time.Millisecond, "the rules must apply as soon as the first fetch completes")
+}
+
+func TestStart_WaitsForTheFirstFetchAtMostUntilItsDeadline(t *testing.T) {
+	cases := []struct {
+		name          string
+		teamID        string
+		answerAfter   time.Duration
+		waitsAtLeast  time.Duration
+		returnsWithin time.Duration
+		blocked       bool
+	}{
+		{name: "a first fetch answered within the wait applies to the first call", teamID: testTeamID, answerAfter: firstFetchWait / 2, waitsAtLeast: firstFetchWait / 4, returnsWithin: firstFetchWait, blocked: true},
+		{name: "a first fetch still pending at the deadline lets the first call pass", teamID: testTeamID, answerAfter: 2 * fetchTimeout, waitsAtLeast: firstFetchWait, returnsWithin: 2 * firstFetchWait, blocked: false},
+		{name: "an engine without a team has no first fetch to wait for", teamID: "", answerAfter: 0, waitsAtLeast: 0, returnsWithin: firstFetchWait, blocked: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			answer := time.AfterFunc(tc.answerAfter, func() { close(release) })
+			defer answer.Stop()
+			srv := newUnansweredRulesServer(release, subscriberBlockRules())
+			defer srv.Close()
+
+			resetEngines()
+			defer Stop()
+
+			const starters = 2
+			began := time.Now()
+			started := make(chan *Engine, starters)
+			for i := 0; i < starters; i++ {
+				go func() { started <- Start(srv.URL, "key", tc.teamID) }()
+			}
+
+			for i := 0; i < starters; i++ {
+				e := <-started
+				waited := time.Since(began)
+				assert.GreaterOrEqual(t, waited, tc.waitsAtLeast, "Start returned before the first fetch answered or its deadline passed")
+				assert.Less(t, waited, tc.returnsWithin, "Start kept waiting after the first fetch answered or its deadline passed")
+				var ece *ErrCostLimitExceeded
+				assert.Equal(t, tc.blocked, errors.As(e.Check(EvalContext{SubscriberID: "sub1"}), &ece), "first call verdict")
+			}
+		})
+	}
+}
+
+func TestRelease_CancelsAPendingFirstFetch(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	srv := newUnansweredRulesServer(release, []Rule{})
+	defer srv.Close()
+
+	resetEngines()
+	defer Stop()
+
+	began := time.Now()
+	Start(srv.URL, "key", testTeamID).Release()
+	assert.Less(t, time.Since(began), firstFetchWait+waitSlack, "creating and closing a client waited on the pending first fetch")
 }
 
 func TestEngine_LastReleaseStopsOnlyThatTeamsPoll(t *testing.T) {

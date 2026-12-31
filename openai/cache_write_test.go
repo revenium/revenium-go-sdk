@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,10 @@ const (
 	plainPromptDetails                = `{"cached_tokens":500}`
 	twelveHourCacheWritePromptDetails = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":1024,"ttl_30m_tokens":1024}}`
 	zeroTwelveHourCacheWriteDetails   = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":0,"ttl_30m_tokens":2048}}`
+	wholeTwelveHourCacheWriteDetails  = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":2048,"ttl_30m_tokens":0}}`
+	oversizedTwelveHourWriteDetails   = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":2049,"ttl_30m_tokens":0}}`
+	negativeTwelveHourWriteDetails    = `{"cached_tokens":500,"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_12h_tokens":-1,"ttl_30m_tokens":2048}}`
+	nothingWrittenTwelveHourDetails   = `{"cached_tokens":500,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_12h_tokens":0,"ttl_30m_tokens":0}}`
 )
 
 type cacheWriteCase struct {
@@ -38,10 +43,46 @@ func cacheWriteCases() []cacheWriteCase {
 	}
 }
 
+func liteLLMPromptDetails(written int, splitDetails string) string {
+	return fmt.Sprintf(`{"cached_tokens":500,"cache_write_tokens":%d,%s}`, written, splitDetails)
+}
+
+func liteLLMTwelveHourSplit(twelveHour, thirtyMinutes string) string {
+	return fmt.Sprintf(`"cache_creation_token_details":{"ephemeral_12h_input_tokens":%s,"ephemeral_30m_input_tokens":%s}`, twelveHour, thirtyMinutes)
+}
+
+func chatCacheWriteCases() []cacheWriteCase {
+	writtenWith := func(name, splitDetails string, wantTwelveHourWritten interface{}) cacheWriteCase {
+		return cacheWriteCase{name: name, promptDetails: liteLLMPromptDetails(1500, splitDetails), wantInput: 1500, wantCacheRead: 500, wantCacheWritten: 1500, wantTwelveHourWritten: wantTwelveHourWritten}
+	}
+	nothingWrittenWith := func(name, splitDetails string) cacheWriteCase {
+		return cacheWriteCase{name: name, promptDetails: liteLLMPromptDetails(0, splitDetails), wantInput: 3000, wantCacheRead: 500, wantCacheWritten: 0}
+	}
+	return append(cacheWriteCases(),
+		writtenWith("LiteLLM reports a 12-hour cache write", liteLLMTwelveHourSplit("1000", "500"), float64(1000)),
+		writtenWith("LiteLLM reports no 12-hour cache write", liteLLMTwelveHourSplit("0", "1500"), float64(0)),
+		writtenWith("LiteLLM reports the whole cache write as 12-hour", liteLLMTwelveHourSplit("1500", "0"), float64(1500)),
+		writtenWith("LiteLLM reports a 12-hour write larger than the cache write", liteLLMTwelveHourSplit("1501", "0"), nil),
+		writtenWith("LiteLLM reports a negative 12-hour write", liteLLMTwelveHourSplit("-1", "1500"), nil),
+		writtenWith("LiteLLM reports a fractional 12-hour write", liteLLMTwelveHourSplit("1000.5", "500"), nil),
+		writtenWith("LiteLLM reports a 12-hour write as a string", liteLLMTwelveHourSplit(`"1000"`, "500"), nil),
+		writtenWith("LiteLLM reports a null 12-hour write", liteLLMTwelveHourSplit("null", "500"), nil),
+		writtenWith("LiteLLM reports a split without a 12-hour write", `"cache_creation_token_details":{"ephemeral_30m_input_tokens":1500}`, nil),
+		writtenWith("LiteLLM reports an empty split", `"cache_creation_token_details":{}`, nil),
+		writtenWith("chat reply uses the Responses names for the split", `"cache_write_tokens_details":{"ttl_12h_tokens":1000,"ttl_30m_tokens":500}`, nil),
+		nothingWrittenWith("LiteLLM reports a 12-hour write of zero and nothing written", liteLLMTwelveHourSplit("0", "0")),
+		nothingWrittenWith("LiteLLM reports a 12-hour write and nothing written", liteLLMTwelveHourSplit("1000", "500")),
+	)
+}
+
 func responsesCacheWriteCases() []cacheWriteCase {
 	return append(cacheWriteCases(),
 		cacheWriteCase{name: "reply reports a 12-hour cache write", promptDetails: twelveHourCacheWritePromptDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048, wantTwelveHourWritten: float64(1024)},
 		cacheWriteCase{name: "reply reports no 12-hour cache write", promptDetails: zeroTwelveHourCacheWriteDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048, wantTwelveHourWritten: float64(0)},
+		cacheWriteCase{name: "reply reports the whole cache write as 12-hour", promptDetails: wholeTwelveHourCacheWriteDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048, wantTwelveHourWritten: float64(2048)},
+		cacheWriteCase{name: "reply reports a 12-hour write larger than the cache write", promptDetails: oversizedTwelveHourWriteDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048},
+		cacheWriteCase{name: "reply reports a negative 12-hour write", promptDetails: negativeTwelveHourWriteDetails, wantInput: 952, wantCacheRead: 500, wantCacheWritten: 2048},
+		cacheWriteCase{name: "reply reports a 12-hour write of zero and nothing written", promptDetails: nothingWrittenTwelveHourDetails, wantInput: 3000, wantCacheRead: 500, wantCacheWritten: 0},
 	)
 }
 
@@ -91,8 +132,14 @@ func assertCacheSplit(t *testing.T, tc cacheWriteCase, record map[string]interfa
 	assert.Equal(t, tc.wantCacheRead, record["cacheReadTokenCount"])
 	assert.Equal(t, tc.wantCacheWritten, record["cacheCreationTokenCount"])
 	assert.Equal(t, tc.wantTwelveHourWritten, record["cacheCreation12hTokenCount"])
+	if tc.wantTwelveHourWritten == nil {
+		assert.NotContains(t, record, "cacheCreation12hTokenCount")
+	}
 	assert.Equal(t, float64(20), record["outputTokenCount"])
 	assert.Equal(t, float64(3020), record["totalTokenCount"])
+	assert.Equal(t, float64(0), record["reasoningTokenCount"])
+	assert.NotContains(t, record, "cacheCreation5mTokenCount")
+	assert.NotContains(t, record, "cacheCreation1hTokenCount")
 }
 
 func cachedChatParams() openaisdk.ChatCompletionNewParams {
@@ -103,7 +150,7 @@ func cachedChatParams() openaisdk.ChatCompletionNewParams {
 }
 
 func TestChatCompletion_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range chatCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-5.6",` +
 				`"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
@@ -120,7 +167,7 @@ func TestChatCompletion_RecordsOpenAICacheWrites(t *testing.T) {
 }
 
 func TestChatCompletionStreaming_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range chatCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := sseResponder(t,
 				`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-5.6","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`,
@@ -134,7 +181,7 @@ func TestChatCompletionStreaming_RecordsOpenAICacheWrites(t *testing.T) {
 				}
 				for stream.Next() {
 				}
-				return stream.Close()
+				return errors.Join(stream.Err(), stream.Close())
 			})
 
 			assertCacheSplit(t, tc, record)
@@ -212,7 +259,7 @@ func legacyCompletionParams() openaisdk.CompletionNewParams {
 }
 
 func TestLegacyCompletion_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range chatCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct",` +
 				`"choices":[{"index":0,"text":"hi","finish_reason":"stop","logprobs":null}],` +
@@ -229,7 +276,7 @@ func TestLegacyCompletion_RecordsOpenAICacheWrites(t *testing.T) {
 }
 
 func TestLegacyCompletionStreaming_RecordsOpenAICacheWrites(t *testing.T) {
-	for _, tc := range cacheWriteCases() {
+	for _, tc := range chatCacheWriteCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := sseResponder(t,
 				`{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","finish_reason":"stop"}]}`,
@@ -243,7 +290,7 @@ func TestLegacyCompletionStreaming_RecordsOpenAICacheWrites(t *testing.T) {
 				}
 				for stream.Next() {
 				}
-				return stream.Close()
+				return errors.Join(stream.Err(), stream.Close())
 			})
 
 			assertCacheSplit(t, tc, record)

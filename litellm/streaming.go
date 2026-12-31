@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,8 +40,11 @@ type StreamingResponse struct {
 	reasoningTokens     int64
 	cacheReadTokens     int64
 	cacheCreationTokens int64
+	openAIShapedWrite   bool
+	writeShapeUnknown   bool
 	cacheCreation5m     *int64
 	cacheCreation1h     *int64
+	cacheCreation12h    *int64
 	reportedCost        *float64
 
 	startTime      time.Time
@@ -56,6 +60,25 @@ type StreamingResponse struct {
 	accumulatedToolCalls map[int]*toolCallAccumulator
 	responseID           string
 	responseCreated      int64
+	leftOutWarning       sync.Once
+}
+
+const (
+	promptCount     = "prompt_tokens"
+	completionCount = "completion_tokens"
+	totalCount      = "total_tokens"
+	cacheWriteCount = "prompt_tokens_details.cache_write_tokens"
+	fiveMinuteCount = "prompt_tokens_details.cache_creation_token_details.ephemeral_5m_input_tokens"
+	oneHourCount    = "prompt_tokens_details.cache_creation_token_details.ephemeral_1h_input_tokens"
+)
+
+type leftOutCounts struct {
+	names []string
+	block string
+}
+
+func (l leftOutCounts) has(count string) bool {
+	return slices.Contains(l.names, l.block+count)
 }
 
 type toolCallAccumulator struct {
@@ -170,23 +193,27 @@ func (s *StreamingResponse) Close() error {
 
 	payload := metering.NewPayload(metering.OperationChat, modelName, provider).
 		WithTiming(s.startTime, duration).
-		WithTokens(billableInputTokens(meteredModel, s.inputTokens, s.cacheReadTokens, s.cacheCreationTokens), s.outputTokens, s.totalTokens).
+		WithTokens(billableInputTokens(meteredModel, s.inputTokens, s.cacheReadTokens, s.cacheCreationTokens, s.openAIShapedWrite), s.outputTokens, s.totalTokens).
 		WithReasoningTokens(s.reasoningTokens, s.cacheCreationTokens, s.cacheReadTokens).
 		WithCacheCreationByTTL(s.cacheCreation5m, s.cacheCreation1h).
+		WithCacheCreation12h(metering.TwelveHourShareOfCacheWrite(s.cacheCreation12h, s.cacheCreationTokens)).
 		WithCosts(nil, nil, nil, nil, reportedCost(s.reportedCost, s.headers)).
 		WithStreaming(true, timeToFirstToken, completionStartTime).
 		WithStopReason(stopReason).
 		WithModelSource(modelSource).
 		WithSystemFingerprint(s.systemFingerprint).
 		Build()
+	ownIDs := idsOf(payload)
 	if s.err != nil {
 		metering.ApplyFailedCall(payload, metering.FailureOf(s.err), s.metadata)
+		ownIDs = idsOf(payload)
 	} else {
 		metering.ApplyMetadata(payload, s.metadata)
 		metering.ApplyChatCapture(payload, s.metadata, func() metering.ChatCapture {
 			return metering.OpenAIChatCapture(s.messages, "").WithStreamedReply(s.reply)
 		})
 	}
+	skipBillingOfCachedAnswer(payload, ownIDs, s.headers)
 	if s.enabled {
 		s.metering.Send(payload)
 	}
@@ -219,12 +246,16 @@ func (s *StreamingResponse) processSSELine(line string) *StreamChunk {
 	}
 
 	var chunk StreamChunk
-	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+	leftOut, err := decodeReply([]byte(data), &chunk)
+	if err != nil {
 		core.Debug("Failed to parse stream chunk: %v", err)
 		return nil
 	}
+	if len(leftOut) > 0 {
+		s.leftOutWarning.Do(func() { warnOfLeftOutCounts(leftOut) })
+	}
 
-	s.processChunkData(&chunk)
+	s.processChunkData(&chunk, leftOut)
 	return &chunk
 }
 
@@ -240,7 +271,7 @@ func streamErrorEvent(data string) error {
 	return core.NewProviderError("LiteLLM proxy sent an error mid-stream: "+data, nil).WithProviderReply([]byte(data))
 }
 
-func (s *StreamingResponse) processChunkData(chunk *StreamChunk) {
+func (s *StreamingResponse) processChunkData(chunk *StreamChunk, leftOutNames []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -260,27 +291,30 @@ func (s *StreamingResponse) processChunkData(chunk *StreamChunk) {
 	}
 
 	usage := chunk.Usage
+	leftOut := leftOutCounts{names: leftOutNames, block: usageBlock + "."}
 	if usage == nil && chunk.XGroq != nil && chunk.XGroq.Usage != nil {
 		usage = chunk.XGroq.Usage
+		leftOut.block = groqExtrasBlock + "." + leftOut.block
 	}
 	if usage != nil {
 		if usage.PromptTokens > 0 || usage.CompletionTokens > 0 {
-			s.inputTokens = usage.PromptTokens
-			s.outputTokens = usage.CompletionTokens
-			s.totalTokens = usage.TotalTokens
+			if !leftOut.has(promptCount) {
+				s.inputTokens = usage.PromptTokens
+			}
+			if !leftOut.has(completionCount) {
+				s.outputTokens = usage.CompletionTokens
+			}
+			if !leftOut.has(totalCount) {
+				s.totalTokens = usage.TotalTokens
+			}
 			if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
 				s.reasoningTokens = usage.CompletionTokensDetails.ReasoningTokens
 			}
 		}
-		if usage.PromptTokensDetails != nil && usage.PromptTokensDetails.CachedTokens > 0 {
-			s.cacheReadTokens = usage.PromptTokensDetails.CachedTokens
+		if cacheReadTokens := usage.CacheReadTokenCount(); cacheReadTokens > 0 {
+			s.cacheReadTokens = cacheReadTokens
 		}
-		if cacheCreationTokens := usage.CacheCreationTokenCount(); cacheCreationTokens > 0 {
-			s.cacheCreationTokens = cacheCreationTokens
-		}
-		if fiveMinute, oneHour := usage.CacheCreationByTTL(); fiveMinute != nil || oneHour != nil {
-			s.cacheCreation5m, s.cacheCreation1h = fiveMinute, oneHour
-		}
+		s.recordCacheWrite(usage, leftOut)
 		if cost := usage.ReportedCost(); cost != nil {
 			s.reportedCost = cost
 		}
@@ -303,6 +337,45 @@ func (s *StreamingResponse) processChunkData(chunk *StreamChunk) {
 	if chunk.SystemFingerprint != "" {
 		s.systemFingerprint = chunk.SystemFingerprint
 	}
+}
+
+func (s *StreamingResponse) recordCacheWrite(usage *TokenUsage, leftOut leftOutCounts) {
+	shapeLeftOut := leftOut.has(cacheWriteCount) && usage.CacheCreationInputTokens == 0
+	openAIShaped := usage.hasOpenAIShapedCacheWrite() || shapeLeftOut && s.openAIShapedWrite
+
+	if cacheCreationTokens := usage.CacheCreationTokenCount(); cacheCreationTokens > 0 {
+		undecided := s.cacheCreationTokens == 0 || s.writeShapeUnknown
+		everyWriteOpenAIShaped := undecided || s.openAIShapedWrite
+		s.openAIShapedWrite = everyWriteOpenAIShaped && openAIShaped
+		s.writeShapeUnknown = undecided && shapeLeftOut
+		s.cacheCreationTokens = cacheCreationTokens
+		if !openAIShaped {
+			s.cacheCreation12h = nil
+		}
+	}
+
+	fiveMinute, oneHour := usage.CacheCreationByTTL()
+	reportsTTL := fiveMinute != nil || oneHour != nil
+	if leftOut.has(fiveMinuteCount) {
+		fiveMinute = s.cacheCreation5m
+	}
+	if leftOut.has(oneHourCount) {
+		oneHour = s.cacheCreation1h
+	}
+	if reportsTTL {
+		s.cacheCreation5m, s.cacheCreation1h = fiveMinute, oneHour
+	}
+
+	if twelveHour := reportedTwelveHourWrite(usage); openAIShaped && twelveHour != nil {
+		s.cacheCreation12h = twelveHour
+	}
+}
+
+func reportedTwelveHourWrite(usage *TokenUsage) *int64 {
+	if usage.PromptTokensDetails == nil || usage.PromptTokensDetails.CacheCreationTokenDetails == nil {
+		return nil
+	}
+	return usage.PromptTokensDetails.CacheCreationTokenDetails.Ephemeral12hInputTokens
 }
 
 func (s *StreamingResponse) accumulateDelta(delta *StreamDelta) {

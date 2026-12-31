@@ -93,6 +93,7 @@ func NewReveniumPerplexity(cfg *Config) (*ReveniumPerplexity, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	cfg.applyDefaultAddress()
 
 	mc, err := metering.NewMeteringClient(metering.ClientConfigFor(cfg.Revenium))
 	if err != nil {

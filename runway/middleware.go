@@ -79,6 +79,7 @@ func NewReveniumRunway(cfg *Config) (*ReveniumRunway, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	cfg.applyDefaultAddressAndVersion()
 
 	runwayClient := NewRunwayClient(cfg)
 

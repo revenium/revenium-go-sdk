@@ -15,10 +15,11 @@ import (
 // server's department-budget verdicts, keyed by normalized subscriber email.
 type ruleSet struct {
 	rules                []Rule
+	skipped              []skippedLimit
 	departmentBlocks     map[string]int64
 	departmentBalances   map[string]float64
 	departmentCandidates map[string][]departmentCandidate
-	nearLimitLogged      *sync.Map
+	warned               *sync.Map
 }
 
 type candidateTier string
@@ -37,12 +38,13 @@ type departmentCandidate struct {
 	tier       candidateTier
 	balance    float64
 	hasBalance bool
+	ownLimit   *float64
 }
 
 // rulesEnvelope is the `{rules: [...]}` body. Each department map is read
 // under its current name first and its pre-rename org-unit name second.
 type rulesEnvelope struct {
-	Rules                         []Rule                     `json:"rules"`
+	Rules                         []limitEntry               `json:"rules"`
 	DepartmentBudgetBlocks        map[string]json.RawMessage `json:"departmentBudgetBlocks"`
 	OrgUnitBudgetBlocks           map[string]json.RawMessage `json:"orgUnitBudgetBlocks"`
 	DepartmentBudgetBlockBalances map[string]json.RawMessage `json:"departmentBudgetBlockBalances"`
@@ -56,19 +58,20 @@ func decodeRuleSet(body []byte) (ruleSet, error) {
 	var envelope rulesEnvelope
 	envelopeErr := json.Unmarshal(body, &envelope)
 	if envelopeErr == nil && envelope.Rules != nil {
-		return ruleSet{
-			rules:                envelope.Rules,
-			departmentBlocks:     ruleIDsByEmail(firstPresent(envelope.DepartmentBudgetBlocks, envelope.OrgUnitBudgetBlocks)),
-			departmentBalances:   balancesByEmail(firstPresent(envelope.DepartmentBudgetBlockBalances, envelope.OrgUnitBudgetBlockBalances)),
-			departmentCandidates: candidatesByEmail(envelope.DepartmentBudgetCandidates),
-			nearLimitLogged:      &sync.Map{},
-		}, nil
+		set := newRuleSet(envelope.Rules)
+		set.departmentBlocks = ruleIDsByEmail(firstPresent(envelope.DepartmentBudgetBlocks, envelope.OrgUnitBudgetBlocks))
+		set.departmentBalances = balancesByEmail(firstPresent(envelope.DepartmentBudgetBlockBalances, envelope.OrgUnitBudgetBlockBalances))
+		set.departmentCandidates = candidatesByEmail(envelope.DepartmentBudgetCandidates)
+		return set, nil
 	}
-	var rules []Rule
-	if arrayErr := json.Unmarshal(body, &rules); arrayErr != nil {
+	var entries []limitEntry
+	if arrayErr := json.Unmarshal(body, &entries); arrayErr != nil {
 		return ruleSet{}, fmt.Errorf("decode rules: envelope=%v array=%w", envelopeErr, arrayErr)
 	}
-	return ruleSet{rules: rules}, nil
+	if entries == nil {
+		return ruleSet{}, errNoRuleList
+	}
+	return newRuleSet(entries), nil
 }
 
 func firstPresent(current, legacy map[string]json.RawMessage) map[string]json.RawMessage {
@@ -136,15 +139,16 @@ func candidatesByEmail(raw map[string]json.RawMessage) map[string][]departmentCa
 
 func parseCandidate(item json.RawMessage) (departmentCandidate, bool) {
 	var raw struct {
-		RuleID  json.RawMessage `json:"ruleId"`
-		Tier    string          `json:"tier"`
-		Balance json.RawMessage `json:"balance"`
+		RuleID    json.RawMessage `json:"ruleId"`
+		Tier      string          `json:"tier"`
+		Balance   json.RawMessage `json:"balance"`
+		Threshold json.RawMessage `json:"threshold"`
 	}
 	if err := json.Unmarshal(item, &raw); err != nil {
 		return departmentCandidate{}, false
 	}
-	ruleID, err := strconv.ParseInt(unquotedNumber(raw.RuleID), 10, 64)
-	if err != nil || ruleID <= 0 {
+	ruleID, ok := parseRuleID(raw.RuleID)
+	if !ok {
 		return departmentCandidate{}, false
 	}
 	tier := candidateTier(strings.ToUpper(strings.TrimSpace(raw.Tier)))
@@ -152,7 +156,15 @@ func parseCandidate(item json.RawMessage) (departmentCandidate, bool) {
 		return departmentCandidate{}, false
 	}
 	balance, hasBalance := parseAmount(raw.Balance)
-	return departmentCandidate{ruleID: ruleID, tier: tier, balance: balance, hasBalance: hasBalance}, true
+	return departmentCandidate{ruleID: ruleID, tier: tier, balance: balance, hasBalance: hasBalance, ownLimit: optionalAmount(raw.Threshold)}, true
+}
+
+func parseRuleID(value json.RawMessage) (int64, bool) {
+	ruleID, err := strconv.ParseInt(unquotedNumber(value), 10, 64)
+	if err != nil || ruleID <= 0 {
+		return 0, false
+	}
+	return ruleID, true
 }
 
 // unquotedNumber reads a JSON number that a serializer may have written as a
@@ -166,11 +178,47 @@ func unquotedNumber(value json.RawMessage) string {
 }
 
 func parseAmount(value json.RawMessage) (float64, bool) {
-	amount, err := strconv.ParseFloat(unquotedNumber(value), 64)
+	return finiteAmount(unquotedNumber(value))
+}
+
+func finiteAmount(text string) (float64, bool) {
+	amount, err := strconv.ParseFloat(text, 64)
 	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return 0, false
 	}
 	return amount, true
+}
+
+var errNotAnAmount = core.NewValidationError("decode rules: an amount is not a finite number", nil)
+
+type wireAmount float64
+
+func (a *wireAmount) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	amount, ok := parseLimitAmount(data)
+	if !ok {
+		return errNotAnAmount
+	}
+	*a = wireAmount(amount)
+	return nil
+}
+
+func parseLimitAmount(value json.RawMessage) (float64, bool) {
+	text := strings.TrimSpace(unquotedNumber(value))
+	if strings.ContainsAny(text, "_xX") {
+		return 0, false
+	}
+	return finiteAmount(text)
+}
+
+func optionalAmount(value json.RawMessage) *float64 {
+	amount, ok := parseAmount(value)
+	if !ok {
+		return nil
+	}
+	return &amount
 }
 
 func putFirst[V any](m map[string]V, key string, value V) {

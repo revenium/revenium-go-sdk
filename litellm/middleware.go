@@ -174,9 +174,7 @@ func (c *CompletionsInterface) New(ctx context.Context, req ChatCompletionReques
 		if resp.Usage.CompletionTokensDetails != nil {
 			reasoningTokens = resp.Usage.CompletionTokensDetails.ReasoningTokens
 		}
-		if resp.Usage.PromptTokensDetails != nil {
-			cacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
-		}
+		cacheReadTokens = resp.Usage.CacheReadTokenCount()
 		cacheCreationTokens = resp.Usage.CacheCreationTokenCount()
 	}
 
@@ -193,16 +191,19 @@ func (c *CompletionsInterface) New(ctx context.Context, req ChatCompletionReques
 
 	payload := metering.NewPayload(metering.OperationChat, modelName, provider).
 		WithTiming(requestTime, duration).
-		WithTokens(billableInputTokens(servedModel, inputTokens, cacheReadTokens, cacheCreationTokens), outputTokens, totalTokens).
+		WithTokens(billableInputTokens(servedModel, inputTokens, cacheReadTokens, cacheCreationTokens, resp.Usage.hasOpenAIShapedCacheWrite()), outputTokens, totalTokens).
 		WithReasoningTokens(reasoningTokens, cacheCreationTokens, cacheReadTokens).
 		WithCacheCreationByTTL(resp.Usage.CacheCreationByTTL()).
+		WithCacheCreation12h(metering.TwelveHourShareOfCacheWrite(resp.Usage.twelveHourCacheWrite(), cacheCreationTokens)).
 		WithCosts(nil, nil, nil, nil, reportedCost(resp.Usage.ReportedCost(), respHeaders)).
 		WithStreaming(false, 0, nil).
 		WithStopReason(stopReason).
 		WithModelSource(modelSource).
 		WithSystemFingerprint(resp.SystemFingerprint).
 		Build()
+	ownIDs := idsOf(payload)
 	metering.ApplyMetadata(payload, metadata)
+	skipBillingOfCachedAnswer(payload, ownIDs, respHeaders)
 	metering.ApplyChatCapture(payload, metadata, func() metering.ChatCapture {
 		return metering.OpenAIChatCapture(req.Messages, completionReply(resp))
 	})
@@ -310,8 +311,12 @@ func (r *ReveniumLiteLLM) postJSON(ctx context.Context, path string, payload, ou
 	if err != nil {
 		return httpResp.Header, core.NewNetworkError("failed to read response body", err)
 	}
-	if err := json.Unmarshal(respBody, out); err != nil {
+	leftOut, err := decodeReply(respBody, out)
+	if err != nil {
 		return httpResp.Header, core.NewInternalError("failed to parse response", err)
+	}
+	if len(leftOut) > 0 {
+		warnOfLeftOutCounts(leftOut)
 	}
 	return httpResp.Header, nil
 }

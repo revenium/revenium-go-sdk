@@ -124,7 +124,7 @@ func (r *ReveniumFal) streamBaseURL() string {
 	if r.config != nil && r.config.FalBaseURL != "" {
 		return r.config.FalBaseURL
 	}
-	return "https://fal.run"
+	return defaultFalBaseURL
 }
 
 func readSSELine(reader *bufio.Reader) (string, error) {

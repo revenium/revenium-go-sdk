@@ -169,6 +169,40 @@ func TestChatCompletions_ClosingClientsReleasesTheirTeamsEngine(t *testing.T) {
 	require.True(t, errors.As(err, &ece))
 }
 
+func TestNewReveniumOpenAI_ReturnsWithinASecondWhenTheRulesServerNeverAnswers(t *testing.T) {
+	enforcement.Stop()
+	t.Cleanup(enforcement.Stop)
+	provider := newProviderStub(t)
+	metering := testutil.NewMockMeteringServer()
+	t.Cleanup(metering.Close)
+	answer := make(chan struct{})
+	rulesServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(aliceBlockedByRule4211))
+	}))
+	t.Cleanup(rulesServer.Close)
+	alice := asSubscriber("alice@example.com")
+
+	began := time.Now()
+	client := newEnforcedOpenAI(t, provider.server.URL, rulesServer.URL, metering.URL(), "team-unanswered")
+	assert.Less(t, time.Since(began), time.Second, "creating a client waited on a rules server that never answers")
+
+	_, err := client.Chat().Completions().New(alice, chatParams("gpt-4.1-nano"))
+	require.NoError(t, err, "a call made before the first rule fetch completes passes")
+
+	close(answer)
+	var ece *enforcement.ErrCostLimitExceeded
+	assert.Eventually(t, func() bool {
+		_, err := client.Chat().Completions().New(alice, chatParams("gpt-4.1-nano"))
+		return errors.As(err, &ece)
+	}, 2*time.Second, 20*time.Millisecond, "the rules apply as soon as the first fetch completes")
+}
+
 func TestInitialize_ACallArrivingMidSetupNeverBuildsAClientOrTakesARulesLease(t *testing.T) {
 	enforcement.Stop()
 	t.Cleanup(enforcement.Stop)
@@ -216,12 +250,12 @@ func TestInitialize_ACallArrivingMidSetupNeverBuildsAClientOrTakesARulesLease(t 
 	go func() { probe <- IsInitialized() }()
 	select {
 	case installed := <-probe:
-		assert.False(t, installed, "the first setup is still fetching rules")
+		assert.False(t, installed, "the first setup is still waiting for the first rule fetch")
 	case <-time.After(2 * time.Second):
 		close(releaseFetch)
 		<-first
 		<-second
-		t.Fatal("IsInitialized must not block while the initial rule fetch is in flight")
+		t.Fatal("IsInitialized must not block while setup waits for the first rule fetch")
 	}
 
 	close(releaseFetch)
